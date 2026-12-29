@@ -1,0 +1,6 @@
+{
+  "name": "Sky Obby Parkour",
+  "description": "A vibrant 3D Roblox-style sky obstacle parkour game with floating colorful platforms, checkpoints, blocky avatar physics, and desktop & mobile controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
