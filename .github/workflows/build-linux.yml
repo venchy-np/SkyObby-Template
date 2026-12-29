@@ -44,7 +44,7 @@ jobs:
             dpkg
 
       - name: Install project dependencies
-        run: npm install --no-audit --no-fund
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Download static FFmpeg binary for bundling
         run: |
