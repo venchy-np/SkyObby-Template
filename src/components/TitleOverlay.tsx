@@ -91,7 +91,7 @@ export function TitleOverlay({ onStart }: TitleOverlayProps) {
       {/* Flat borderless inline control hint along bottom safe margin */}
       <div className="flex justify-center pb-1">
         <p className="text-center text-xs font-semibold tracking-wide text-white sm:text-sm [text-shadow:0_2px_6px_rgba(15,44,96,0.62)]">
-          Click / Tap / Space to Jump &nbsp;·&nbsp; Esc Pause
+          Auto-Play Obby &nbsp;·&nbsp; Live Events: !tnt &nbsp; !meteor &nbsp; !speed &nbsp;·&nbsp; Esc Pause
         </p>
       </div>
     </div>

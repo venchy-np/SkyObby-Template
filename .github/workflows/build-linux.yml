@@ -1,0 +1,93 @@
+name: Build Linux Desktop App (Zorin OS)
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: linux-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux:
+    name: Build AppImage & .deb (x64)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Linux packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            xz-utils \
+            libfuse2 \
+            rpm \
+            fakeroot \
+            dpkg
+
+      - name: Install project dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Download static FFmpeg binary for bundling
+        run: |
+          set -euo pipefail
+          mkdir -p electron/resources/bin
+          TMP_DIR="$(mktemp -d)"
+          curl -fsSL "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz" -o "${TMP_DIR}/ffmpeg.tar.xz"
+          tar -xJf "${TMP_DIR}/ffmpeg.tar.xz" -C "${TMP_DIR}"
+          cp "${TMP_DIR}"/ffmpeg-*-amd64-static/ffmpeg electron/resources/bin/ffmpeg
+          chmod +x electron/resources/bin/ffmpeg
+          rm -rf "${TMP_DIR}"
+          electron/resources/bin/ffmpeg -version | head -n 1
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Type-check TypeScript
+        run: npm run lint
+
+      - name: Build renderer and Electron main/preload
+        run: npm run build:desktop
+
+      - name: Package Zorin OS executables (AppImage & .deb)
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+
+      - name: List generated Linux installers
+        run: ls -lh release/
+
+      - name: Upload Linux installers as workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: sky-obby-parkour-zorinos-x64
+          path: |
+            release/*.AppImage
+            release/*.deb
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release/*.AppImage
+            release/*.deb
+          generate_release_notes: true

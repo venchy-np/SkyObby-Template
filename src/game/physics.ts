@@ -294,6 +294,68 @@ export function computeStageProgress(
 
 const TRICK_CYCLE: JumpTrick[] = ['stride', 'frontflip', 'spin360'];
 
+export function estimateJumpDuration(
+  fromX: number,
+  fromY: number,
+  fromZ: number,
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  speedBoostActive: boolean,
+  isBounce = false,
+): number {
+  const distXZ = Math.hypot(targetX - fromX, targetZ - fromZ);
+  const dy = targetY - fromY;
+  const baseDuration = isBounce
+    ? Math.max(0.54, Math.min(0.74, 0.42 + distXZ * 0.028))
+    : Math.max(0.4, Math.min(0.62, 0.33 + distXZ * 0.024 + Math.max(0, dy) * 0.028));
+  return speedBoostActive ? baseDuration * 0.56 : baseDuration;
+}
+
+/**
+ * Pure auto-play decision helper: returns true when the avatar is grounded
+ * and the upcoming platform will be solid and aligned on landing.
+ */
+export function shouldAutoJump(
+  state: PlayerState,
+  course: CourseDef,
+  time: number,
+  cooldownRemaining: number,
+): boolean {
+  if (state.finished || !state.grounded || state.jumpArc !== null) return false;
+  if (cooldownRemaining > 0) return false;
+
+  const nextPlat = getPlatformBySeq(course, state.currentPlatformIndex + 1);
+  if (!nextPlat) return false;
+
+  const targetX = nextPlat.position.x;
+  const targetZ = nextPlat.position.z;
+  const targetY = nextPlat.position.y + nextPlat.size.y * 0.5;
+  const estDuration = estimateJumpDuration(
+    state.x,
+    state.y,
+    state.z,
+    targetX,
+    targetY,
+    targetZ,
+    state.speedBoostTimer > 0,
+    false,
+  );
+
+  const landingPose = evaluatePlatformPose(nextPlat, time + estDuration);
+  if (!landingPose.solid) return false;
+
+  if (nextPlat.kind === 'moving' && nextPlat.moving) {
+    const halfX = nextPlat.size.x * 0.5 + PHYSICS.PLAYER_HALF_W * 0.45;
+    const halfZ = nextPlat.size.z * 0.5 + PHYSICS.PLAYER_HALF_D * 0.45;
+    const alignedX = Math.abs(landingPose.x - nextPlat.position.x) <= halfX * 0.72;
+    const alignedZ = Math.abs(landingPose.z - nextPlat.position.z) <= halfZ * 0.72;
+    if (!alignedX || !alignedZ) return false;
+  }
+
+  return true;
+}
+
 function buildNextJumpArc(
   state: PlayerState,
   course: CourseDef,
@@ -320,10 +382,16 @@ function buildNextJumpArc(
   const distXZ = Math.hypot(targetX - state.x, targetZ - state.z);
   const dy = targetY - state.y;
 
-  const baseDuration = isBounce
-    ? Math.max(0.54, Math.min(0.74, 0.42 + distXZ * 0.028))
-    : Math.max(0.4, Math.min(0.62, 0.33 + distXZ * 0.024 + Math.max(0, dy) * 0.028));
-  const duration = state.speedBoostTimer > 0 ? baseDuration * 0.56 : baseDuration;
+  const duration = estimateJumpDuration(
+    state.x,
+    state.y,
+    state.z,
+    targetX,
+    targetY,
+    targetZ,
+    state.speedBoostTimer > 0,
+    isBounce,
+  );
 
   const peakHeight = isBounce
     ? Math.max(4.4, Math.abs(dy) * 0.45 + 3.2)

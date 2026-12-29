@@ -9,9 +9,10 @@ import {
   createInitialPlayerState,
   evaluatePlatformPose,
   shortestAngleDelta,
+  shouldAutoJump,
   stepPlayerPhysics,
 } from './physics';
-import { REDEEM_META, parseLiveChatCommand } from './redeems';
+import { REDEEM_META, computeTntDropTarget, parseLiveChatCommand } from './redeems';
 import { RibbonTrail } from './ribbon';
 import {
   createBouncePadTexture,
@@ -210,9 +211,8 @@ export class ObbyEngine {
   private squashScaleY = 1;
   private squashVel = 0;
 
-  // Input state (jump-only: Space, Jump button, or click/tap canvas)
-  private spaceHeld = false;
-  private jumpJustPressed = false;
+  // Autonomous play state (only live-chat events are interactive during play)
+  private autoJumpCooldown = 0.28;
 
   // HUD throttling & state
   private bestJumps = 0;
@@ -959,8 +959,6 @@ export class ObbyEngine {
 
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
-    window.addEventListener('keyup', this.handleKeyUp);
-    window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;
@@ -976,13 +974,6 @@ export class ObbyEngine {
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
   };
-
-  private requestJump(): void {
-    if (this.phase !== 'playing') return;
-    this.sound.unlock();
-    this.sound.playJumpClick();
-    this.jumpJustPressed = true;
-  }
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     const code = e.code;
@@ -1015,35 +1006,14 @@ export class ObbyEngine {
       this.restartGame();
       return;
     }
-
-    if (code === 'Space' && !this.spaceHeld && this.phase === 'playing') {
-      this.spaceHeld = true;
-      this.requestJump();
-    }
-  };
-
-  private handleKeyUp = (e: KeyboardEvent): void => {
-    if (e.code === 'Space') {
-      this.spaceHeld = false;
-    }
-  };
-
-  private handleWindowBlur = (): void => {
-    this.spaceHeld = false;
   };
 
   private handleVisibilityChange = (): void => {
-    if (document.hidden) {
-      this.handleWindowBlur();
-    }
+    // No held manual input to clear in auto-play mode
   };
 
-  private handlePointerDown = (e: PointerEvent): void => {
+  private handlePointerDown = (): void => {
     this.sound.unlock();
-    if (this.phase !== 'playing') return;
-    if (e.button === 0 && e.target === this.renderer.domElement) {
-      this.requestJump();
-    }
   };
 
   private handleResize(): void {
@@ -1061,9 +1031,8 @@ export class ObbyEngine {
     this.phase = phase;
     document.body.dataset.state = phase;
     this.sound.setMusicMode(phase);
-    if (phase === 'playing') {
-      this.spaceHeld = false;
-      this.jumpJustPressed = false;
+    if (phase === 'playing' && this.player.grounded && this.autoJumpCooldown > 0.28) {
+      this.autoJumpCooldown = 0.28;
     }
     this.emitHud(true);
   }
@@ -1107,11 +1076,9 @@ export class ObbyEngine {
     return m;
   }
 
-  public triggerTouchJump(pressed: boolean): void {
+  public triggerTouchJump(_pressed: boolean): void {
+    // Manual jump disabled: game plays itself autonomously; only live events are interactive.
     this.sound.unlock();
-    if (pressed && this.phase === 'playing') {
-      this.requestJump();
-    }
   }
 
   public triggerRedeem(kind: RedeemKind, username = 'example'): void {
@@ -1173,9 +1140,10 @@ export class ObbyEngine {
   }
 
   private spawnFallingTnt(): void {
-    const tx = this.player.x + (Math.random() - 0.5) * 0.45;
-    const tz = this.player.z + (Math.random() - 0.5) * 0.45;
-    const targetY = this.getTargetLandingY(tx, tz, this.player.y);
+    const drop = computeTntDropTarget(this.player, this.course);
+    const tx = drop.x + (Math.random() - 0.5) * 0.25;
+    const tz = drop.z + (Math.random() - 0.5) * 0.25;
+    const targetY = this.getTargetLandingY(tx, tz, drop.y);
 
     const group = new THREE.Group();
     const startY = targetY + 6.4;
@@ -1440,8 +1408,7 @@ export class ObbyEngine {
     this.toastClearTimer = 0;
     this.activeRedeemToast = null;
     this.redeemToastTimer = 0;
-    this.spaceHeld = false;
-    this.jumpJustPressed = false;
+    this.autoJumpCooldown = 0.28;
 
     this.avatar.root.position.set(this.player.x, this.player.y, this.player.z);
     this.avatar.root.rotation.y = this.player.yaw;
@@ -1596,8 +1563,16 @@ export class ObbyEngine {
     if (this.phase === 'playing') {
       this.simTime += rawDt;
 
-      const jumpJustPressed = this.jumpJustPressed;
-      this.jumpJustPressed = false;
+      if (this.player.grounded && this.autoJumpCooldown > 0) {
+        this.autoJumpCooldown = Math.max(0, this.autoJumpCooldown - rawDt);
+      }
+
+      const jumpJustPressed = shouldAutoJump(
+        this.player,
+        this.course,
+        this.simTime,
+        this.autoJumpCooldown,
+      );
 
       const events = stepPlayerPhysics(
         this.player,
@@ -1610,6 +1585,7 @@ export class ObbyEngine {
       let landedOrAdvanced = false;
       for (const ev of events) {
         if (ev.type === 'jump') {
+          this.sound.playJumpClick();
           this.sound.playJump(ev.trick);
           this.squashScaleY = 1.24;
           this.squashVel = 0;
@@ -1617,6 +1593,7 @@ export class ObbyEngine {
           this.spawnBurst(ev.x, ev.y + 0.15, ev.z, 9, [0xffffff, 0xbae6fd, 0xfef08a], 3.5, 2.3);
         } else if (ev.type === 'land') {
           landedOrAdvanced = true;
+          this.autoJumpCooldown = this.player.speedBoostTimer > 0 ? 0.03 : 0.14;
           const k = ev.intensity ?? 0.5;
           this.sound.playLand(k, this.player.jumpCount);
           this.squashScaleY = 0.74 + (1 - k) * 0.12;
@@ -1672,6 +1649,7 @@ export class ObbyEngine {
           this.emitHud(true);
         } else if (ev.type === 'respawn') {
           this.sound.playRespawn();
+          this.autoJumpCooldown = 0.28;
           this.camShake = Math.max(this.camShake, 0.28);
           this.ribbonTrail.reset();
           this.spawnBurst(ev.x, ev.y + 0.6, ev.z, 14, [0xffffff, 0x93c5fd], 4.0, 2.8);
@@ -1898,8 +1876,6 @@ export class ObbyEngine {
     this.resizeObserver.disconnect();
 
     window.removeEventListener('keydown', this.handleKeyDown);
-    window.removeEventListener('keyup', this.handleKeyUp);
-    window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;

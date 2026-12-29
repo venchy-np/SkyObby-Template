@@ -1,0 +1,63 @@
+appId: com.skyobby.parkour
+productName: Sky Obby Parkour
+copyright: Copyright © 2026 Sky Obby Parkour
+
+directories:
+  output: release
+  buildResources: electron/assets
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - electron/assets/icon.png
+  - package.json
+  - "!**/node_modules/**"
+  - "!**/*.map"
+
+extraResources:
+  - from: electron/resources/bin
+    to: bin
+    filter:
+      - "**/*"
+      - "!.gitkeep"
+
+asar: true
+
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  icon: electron/assets/icon.png
+  category: Game
+  maintainer: Sky Obby Parkour <sajandahal794@gmail.com>
+  synopsis: Sky Obby Parkour desktop game
+  description: Vibrant sky obstacle parkour desktop game with Electron, React, TypeScript, Node.js, and FFmpeg support.
+  artifactName: "${name}-${version}-${os}-${arch}.${ext}"
+  desktop:
+    entry:
+      Name: Sky Obby Parkour
+      Comment: Play Sky Obby Parkour
+      Categories: Game;ArcadeGame;
+      StartupWMClass: Sky Obby Parkour
+
+appImage:
+  artifactName: "${name}-${version}-${arch}.${ext}"
+
+deb:
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libasound2 | libasound2t64
+  recommends:
+    - ffmpeg

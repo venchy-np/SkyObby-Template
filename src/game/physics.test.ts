@@ -7,6 +7,7 @@ import {
   createInitialPlayerState,
   evaluateArcY,
   evaluatePlatformPose,
+  shouldAutoJump,
   stepPlayerPhysics,
 } from './physics';
 
@@ -190,3 +191,46 @@ test('speedBoostTimer accelerates jump arc duration and ticks down cleanly', () 
   assert.ok(boosted.jumpArc.duration < normal.jumpArc.duration * 0.65);
   assert.ok(boosted.speedBoostTimer < 8.0);
 });
+
+test('shouldAutoJump plays the course autonomously across 40+ platforms and recovers after blasts', () => {
+  const course = buildCourse(2026);
+  const state = createInitialPlayerState(course);
+  let t = 0;
+  let cooldown = 0.28;
+  let blastedOnce = false;
+
+  for (let frame = 0; frame < 2600; frame++) {
+    const dt = 0.016;
+    t += dt;
+    if (state.grounded && cooldown > 0) {
+      cooldown = Math.max(0, cooldown - dt);
+    }
+
+    const jump = shouldAutoJump(state, course, t, cooldown);
+    const events = stepPlayerPhysics(state, course, { jumpJustPressed: jump }, t, dt);
+    for (const ev of events) {
+      if (ev.type === 'land') {
+        cooldown = state.speedBoostTimer > 0 ? 0.03 : 0.14;
+        streamCourseWindow(course, state.currentPlatformIndex, state.checkpointPlatformIndex, 18, 4);
+      } else if (ev.type === 'respawn') {
+        cooldown = 0.28;
+        streamCourseWindow(course, state.currentPlatformIndex, state.checkpointPlatformIndex, 18, 4);
+      }
+    }
+
+    if (!blastedOnce && state.currentPlatformIndex >= 12) {
+      blastedOnce = true;
+      applyBlastKnockback(state, state.x - 1, state.z + 1, 1.0);
+    }
+
+    if (state.maxSeqReached >= 40) break;
+  }
+
+  assert.equal(blastedOnce, true);
+  assert.ok(
+    state.maxSeqReached >= 40,
+    `Expected auto-play to reach seq >= 40, got ${state.maxSeqReached}`,
+  );
+  assert.ok(state.stage >= 4);
+});
+

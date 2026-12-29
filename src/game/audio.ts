@@ -2,6 +2,16 @@ import { GamePhase, JumpTrick } from './types';
 
 export const BGM_URL = '/assets/aistudio/Mood_Boosting_Music_194a27ca.mp3';
 
+export function resolveAssetUrl(url: string, protocol?: string): string {
+  const effectiveProtocol =
+    protocol ??
+    (typeof window !== 'undefined' ? window.location.protocol : 'https:');
+  if (effectiveProtocol === 'file:' && url.startsWith('/')) {
+    return `.${url}`;
+  }
+  return url;
+}
+
 export const BGM_VOLUME_BY_PHASE: Record<GamePhase, number> = {
   title: 0.08,
   playing: 0.14,
@@ -85,7 +95,7 @@ export class SoundEngine {
 
   private ensureBgmAudio(): void {
     if (this.bgmAudio || typeof Audio === 'undefined') return;
-    const audio = new Audio(BGM_URL);
+    const audio = new Audio(resolveAssetUrl(BGM_URL));
     audio.loop = true;
     audio.preload = 'auto';
     audio.volume = BGM_VOLUME_BY_PHASE[this.musicMode];

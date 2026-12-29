@@ -1,4 +1,5 @@
-import { RedeemKind } from './types';
+import { getPlatformBySeq } from './course';
+import { CourseDef, PlayerState, RedeemKind } from './types';
 
 export interface RedeemMetadata {
   kind: RedeemKind;
@@ -41,3 +42,35 @@ export function parseLiveChatCommand(message: string): RedeemKind | null {
   }
   return null;
 }
+
+/**
+ * Computes a world-space TNT drop position slightly in front of the player
+ * along their upcoming auto-run path so it lands visibly ahead of them.
+ */
+export function computeTntDropTarget(
+  player: Pick<PlayerState, 'x' | 'y' | 'z' | 'yaw' | 'currentPlatformIndex' | 'jumpArc'>,
+  course: CourseDef,
+  fallbackDistance = 4.8,
+): { x: number; y: number; z: number } {
+  const aheadSeq = player.jumpArc
+    ? player.jumpArc.targetPlatformIndex + 1
+    : player.currentPlatformIndex + 1;
+  const aheadPlat =
+    getPlatformBySeq(course, aheadSeq) ??
+    getPlatformBySeq(course, player.currentPlatformIndex + 1);
+
+  if (aheadPlat) {
+    return {
+      x: aheadPlat.position.x,
+      y: aheadPlat.position.y + aheadPlat.size.y * 0.5,
+      z: aheadPlat.position.z,
+    };
+  }
+
+  return {
+    x: player.x - Math.sin(player.yaw) * fallbackDistance,
+    y: player.y,
+    z: player.z - Math.cos(player.yaw) * fallbackDistance,
+  };
+}
+

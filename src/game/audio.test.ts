@@ -6,6 +6,7 @@ import {
   SFX_GAIN_LEVEL,
   SoundEngine,
   midiToHz,
+  resolveAssetUrl,
 } from './audio';
 
 test('midiToHz converts reference notes accurately', () => {
@@ -16,6 +17,14 @@ test('midiToHz converts reference notes accurately', () => {
 
 test('looped MP3 BGM is configured quietly below boosted SFX gain', () => {
   assert.equal(BGM_URL, '/assets/aistudio/Mood_Boosting_Music_194a27ca.mp3');
+  assert.equal(
+    resolveAssetUrl(BGM_URL, 'file:'),
+    './assets/aistudio/Mood_Boosting_Music_194a27ca.mp3'
+  );
+  assert.equal(
+    resolveAssetUrl(BGM_URL, 'https:'),
+    '/assets/aistudio/Mood_Boosting_Music_194a27ca.mp3'
+  );
   assert.ok(BGM_VOLUME_BY_PHASE.playing > 0 && BGM_VOLUME_BY_PHASE.playing <= 0.2);
   assert.ok(BGM_VOLUME_BY_PHASE.title < BGM_VOLUME_BY_PHASE.playing);
   assert.ok(BGM_VOLUME_BY_PHASE.paused < BGM_VOLUME_BY_PHASE.playing);
