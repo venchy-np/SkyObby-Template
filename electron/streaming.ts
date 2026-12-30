@@ -1,5 +1,7 @@
 import { spawn, ChildProcess } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { getFfmpegInfo, resolveFfmpegBinary } from './ffmpeg';
 
@@ -121,6 +123,70 @@ export function parseFfmpegMajorVersion(versionText?: string | null): number {
   return match ? Number(match[1]) : 6;
 }
 
+export function isValidJpegFrame(buf: Uint8Array): boolean {
+  if (!buf || buf.length < 100) return false;
+  return (
+    buf[0] === 0xff &&
+    buf[1] === 0xd8 &&
+    buf[buf.length - 2] === 0xff &&
+    buf[buf.length - 1] === 0xd9
+  );
+}
+
+export interface ResolvedRtmpTarget {
+  targetUrl: string;
+  rtmpTcUrl?: string;
+  resolvedIp?: string;
+  originalHost?: string;
+}
+
+export async function resolveRtmpTargetWithDns(
+  rtmpUrl: string,
+  streamKey: string,
+  lookupFn: (hostname: string) => Promise<string> = async (hostname) => {
+    const res = await dns.promises.lookup(hostname, { family: 4 });
+    return res.address;
+  },
+): Promise<ResolvedRtmpTarget> {
+  const rawBase = rtmpUrl.trim().replace(/\/+$/, '');
+  const key = streamKey.trim();
+  const fallback: ResolvedRtmpTarget = { targetUrl: `${rawBase}/${key}` };
+
+  // Never rewrite rtmps:// to a raw IP (TLS SNI requires the hostname).
+  if (!rawBase.toLowerCase().startsWith('rtmp://')) {
+    return fallback;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBase);
+  } catch {
+    return fallback;
+  }
+
+  const host = parsed.hostname;
+  if (!host || net.isIP(host) !== 0) {
+    return fallback;
+  }
+
+  try {
+    const ip = await lookupFn(host);
+    if (!ip || net.isIP(ip) !== 4) {
+      return fallback;
+    }
+    const port = parsed.port || '1935';
+    const appPath = parsed.pathname.replace(/\/+$/, '');
+    return {
+      targetUrl: `rtmp://${ip}:${port}${appPath}/${key}`,
+      rtmpTcUrl: rawBase,
+      resolvedIp: ip,
+      originalHost: host,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
 function getConfigFilePath(): string {
   const userData = electronApp ? electronApp.getPath('userData') : process.cwd();
   return path.join(userData, 'sky_obby_stream_config.json');
@@ -154,6 +220,7 @@ export function buildFfmpegStreamArgs(
   config: StreamConfig,
   rtmpTarget: string,
   ffmpegMajorVersion = 6,
+  rtmpTcUrl?: string,
 ): string[] {
   const { width, height } = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
   const fps = Math.max(15, Math.min(60, Number(config.fps) || 30));
@@ -167,6 +234,8 @@ export function buildFfmpegStreamArgs(
     ? [
         '-thread_queue_size',
         '64',
+        '-threads',
+        '1',
         '-f',
         'image2pipe',
         '-probesize',
@@ -191,6 +260,8 @@ export function buildFfmpegStreamArgs(
         '-i',
         `testsrc=size=${width}x${height}:rate=${fps}`,
       ];
+
+  const rtmpOptions = rtmpTcUrl ? ['-rtmp_tcurl', rtmpTcUrl] : [];
 
   return [
     '-y',
@@ -242,6 +313,7 @@ export function buildFfmpegStreamArgs(
     '44100',
     '-flush_packets',
     '1',
+    ...rtmpOptions,
     '-flvflags',
     'no_duration_filesize',
     '-f',
@@ -312,7 +384,7 @@ export function writeStreamFrame(frameBytes: Uint8Array): boolean {
   }
   try {
     const buf = Buffer.from(frameBytes);
-    if (buf.length < 100) return false;
+    if (!isValidJpegFrame(buf)) return false;
     proc.stdin.write(buf);
     framesSent += 1;
     bytesSent += buf.length;
@@ -338,13 +410,15 @@ export async function startYouTubeLivestream(
     return { ok: true, message: 'Livestream is already running.' };
   }
 
+  const usingCustomBin = Boolean(config.ffmpegPath.trim());
   const resolved = resolveFfmpegBinary(resourcesPath, appRootDir);
   const ffmpegBin = config.ffmpegPath.trim() || resolved.binaryPath;
+  const binSource = usingCustomBin ? 'custom' : resolved.source;
 
   if (!ffmpegBin || !fs.existsSync(ffmpegBin)) {
     return {
       ok: false,
-      message: 'FFmpeg binary not found. Leave Custom FFmpeg Path empty to use the bundled binary or install FFmpeg.',
+      message: 'FFmpeg binary not found. Leave Custom FFmpeg Path empty to use system/bundled FFmpeg or run sudo apt install ffmpeg.',
     };
   }
 
@@ -357,13 +431,27 @@ export async function startYouTubeLivestream(
   }
 
   let majorVersion = 6;
+  let versionLabel = 'unknown';
   try {
     const info = await getFfmpegInfo(resourcesPath, appRootDir);
-    majorVersion = parseFfmpegMajorVersion(info.version);
+    if (!usingCustomBin && info.version) {
+      versionLabel = info.version;
+      majorVersion = parseFfmpegMajorVersion(info.version);
+    }
   } catch {}
 
-  const rtmpTarget = buildRtmpTarget(config.youtubeRtmpUrl, config.youtubeStreamKey);
-  const args = buildFfmpegStreamArgs(config, rtmpTarget, majorVersion);
+  // Pre-resolve rtmp:// hostnames via Node.js dynamic libc DNS so static FFmpeg builds never SIGSEGV in getaddrinfo/NSS.
+  const shouldPreResolveDns = binSource !== 'system' || process.platform === 'linux';
+  const rtmpResolved = shouldPreResolveDns
+    ? await resolveRtmpTargetWithDns(config.youtubeRtmpUrl, config.youtubeStreamKey)
+    : { targetUrl: buildRtmpTarget(config.youtubeRtmpUrl, config.youtubeStreamKey) };
+
+  const args = buildFfmpegStreamArgs(
+    config,
+    rtmpResolved.targetUrl,
+    majorVersion,
+    rtmpResolved.rtmpTcUrl,
+  );
   const usePipe = config.captureSource !== 'testsrc';
   const dims = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
   let lastErrorLine = '';
@@ -380,6 +468,22 @@ export async function startYouTubeLivestream(
     });
 
     activeStreamProcess = child;
+
+    if (rtmpResolved.resolvedIp && rtmpResolved.originalHost) {
+      emitStatus({
+        active: true,
+        level: 'log',
+        pid: child.pid,
+        message: `Using ${binSource} FFmpeg (${versionLabel}) · DNS ${rtmpResolved.originalHost} -> ${rtmpResolved.resolvedIp}`,
+      });
+    } else {
+      emitStatus({
+        active: true,
+        level: 'log',
+        pid: child.pid,
+        message: `Using ${binSource} FFmpeg (${versionLabel}): ${ffmpegBin}`,
+      });
+    }
 
     clearStatsTimer();
     statsInterval = setInterval(() => {
@@ -463,11 +567,15 @@ export async function startYouTubeLivestream(
           message: `Stream exited (code 0, ${framesSent} frames sent).${lastErrorLine ? ` Last: ${lastErrorLine}` : ''}`,
         });
       } else {
+        const sigHint =
+          signal === 'SIGSEGV'
+            ? ' — Fix: install native FFmpeg (sudo apt install ffmpeg) and leave Custom FFmpeg Path blank.'
+            : '';
         const detail = lastErrorLine ? ` — ${lastErrorLine}` : signal ? ` (signal ${signal})` : '';
         emitStatus({
           active: false,
           level: 'error',
-          message: `FFmpeg exited (code ${code ?? 'null'}, ${framesSent} frames sent)${detail}`,
+          message: `FFmpeg exited (code ${code ?? 'null'}, ${framesSent} frames sent)${detail}${sigHint}`,
         });
       }
     });

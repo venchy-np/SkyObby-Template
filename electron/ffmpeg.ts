@@ -124,36 +124,51 @@ function isExecutableFile(filePath: string): boolean {
 
 export function resolveFfmpegBinary(
   resourcesPath?: string,
-  appRootDir?: string
+  appRootDir?: string,
+  options?: { preferSystemOnLinux?: boolean }
 ): { source: 'bundled' | 'system' | 'missing'; binaryPath: string | null } {
   const binaryName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
-  const bundledCandidates: string[] = [];
+  const preferSystem = options?.preferSystemOnLinux ?? process.platform === 'linux';
 
-  if (resourcesPath) {
-    bundledCandidates.push(path.join(resourcesPath, 'bin', binaryName));
-  }
-  if (appRootDir) {
-    bundledCandidates.push(
-      path.join(appRootDir, 'electron', 'resources', 'bin', binaryName)
-    );
-  }
-
-  for (const candidate of bundledCandidates) {
-    if (isExecutableFile(candidate)) {
-      return { source: 'bundled', binaryPath: candidate };
+  const findBundled = (): { source: 'bundled'; binaryPath: string } | null => {
+    const bundledCandidates: string[] = [];
+    if (resourcesPath) {
+      bundledCandidates.push(path.join(resourcesPath, 'bin', binaryName));
     }
-  }
-
-  const pathEnv = process.env.PATH ?? '';
-  for (const dir of pathEnv.split(path.delimiter)) {
-    if (!dir) continue;
-    const candidate = path.join(dir, binaryName);
-    if (isExecutableFile(candidate)) {
-      return { source: 'system', binaryPath: candidate };
+    if (appRootDir) {
+      bundledCandidates.push(
+        path.join(appRootDir, 'electron', 'resources', 'bin', binaryName)
+      );
     }
-  }
+    for (const candidate of bundledCandidates) {
+      if (isExecutableFile(candidate)) {
+        return { source: 'bundled', binaryPath: candidate };
+      }
+    }
+    return null;
+  };
 
-  return { source: 'missing', binaryPath: null };
+  const findSystem = (): { source: 'system'; binaryPath: string } | null => {
+    const seen = new Set<string>();
+    const dirs = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean);
+    if (process.platform === 'linux') {
+      dirs.push('/usr/bin', '/usr/local/bin');
+    }
+    for (const dir of dirs) {
+      const candidate = path.join(dir, binaryName);
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      if (isExecutableFile(candidate)) {
+        return { source: 'system', binaryPath: candidate };
+      }
+    }
+    return null;
+  };
+
+  if (preferSystem) {
+    return findSystem() ?? findBundled() ?? { source: 'missing', binaryPath: null };
+  }
+  return findBundled() ?? findSystem() ?? { source: 'missing', binaryPath: null };
 }
 
 export async function getFfmpegInfo(

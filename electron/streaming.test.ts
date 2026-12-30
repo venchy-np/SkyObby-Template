@@ -5,6 +5,8 @@ import {
   buildFfmpegStreamArgs,
   buildRtmpTarget,
   getOutputDimensions,
+  isValidJpegFrame,
+  resolveRtmpTargetWithDns,
   sanitizeStreamText,
 } from './streaming';
 
@@ -42,7 +44,63 @@ test('sanitizeStreamText redacts the YouTube stream key from logs', () => {
   );
 });
 
-test('buildFfmpegStreamArgs uses image2pipe low-latency probe flags, -fps_mode cfr on FFmpeg 6+, and flvflags', () => {
+test('isValidJpegFrame verifies SOI/EOI markers and rejects truncated or empty buffers', () => {
+  const valid = new Uint8Array(128);
+  valid[0] = 0xff;
+  valid[1] = 0xd8;
+  valid[126] = 0xff;
+  valid[127] = 0xd9;
+  assert.equal(isValidJpegFrame(valid), true);
+
+  const truncated = valid.slice(0, 127);
+  assert.equal(isValidJpegFrame(truncated), false);
+
+  const badHeader = new Uint8Array(valid);
+  badHeader[0] = 0x00;
+  assert.equal(isValidJpegFrame(badHeader), false);
+
+  assert.equal(isValidJpegFrame(new Uint8Array(50)), false);
+});
+
+test('resolveRtmpTargetWithDns resolves rtmp:// hostnames to IPv4 with canonical rtmpTcUrl and skips rtmps://', async () => {
+  const resolved = await resolveRtmpTargetWithDns(
+    'rtmp://a.rtmp.youtube.com/live2/',
+    'key-123',
+    async () => '142.250.10.20',
+  );
+  assert.equal(resolved.targetUrl, 'rtmp://142.250.10.20:1935/live2/key-123');
+  assert.equal(resolved.rtmpTcUrl, 'rtmp://a.rtmp.youtube.com/live2');
+  assert.equal(resolved.resolvedIp, '142.250.10.20');
+  assert.equal(resolved.originalHost, 'a.rtmp.youtube.com');
+
+  const secure = await resolveRtmpTargetWithDns(
+    'rtmps://a.rtmps.youtube.com/live2',
+    'key-123',
+    async () => '142.250.10.20',
+  );
+  assert.equal(secure.targetUrl, 'rtmps://a.rtmps.youtube.com/live2/key-123');
+  assert.equal(secure.rtmpTcUrl, undefined);
+
+  const directIp = await resolveRtmpTargetWithDns(
+    'rtmp://142.250.10.20/live2',
+    'key-123',
+    async () => '1.2.3.4',
+  );
+  assert.equal(directIp.targetUrl, 'rtmp://142.250.10.20/live2/key-123');
+  assert.equal(directIp.rtmpTcUrl, undefined);
+
+  const failed = await resolveRtmpTargetWithDns(
+    'rtmp://a.rtmp.youtube.com/live2',
+    'key-123',
+    async () => {
+      throw new Error('offline');
+    },
+  );
+  assert.equal(failed.targetUrl, 'rtmp://a.rtmp.youtube.com/live2/key-123');
+  assert.equal(failed.rtmpTcUrl, undefined);
+});
+
+test('buildFfmpegStreamArgs uses image2pipe low-latency flags, single-threaded decode, -fps_mode cfr, -flush_packets, and -rtmp_tcurl', () => {
   const args = buildFfmpegStreamArgs(
     {
       ...DEFAULT_STREAM_CONFIG,
@@ -53,11 +111,14 @@ test('buildFfmpegStreamArgs uses image2pipe low-latency probe flags, -fps_mode c
       fps: 30,
       videoBitrateKbps: 3000,
     },
-    'rtmp://a.rtmp.youtube.com/live2/test-key',
+    'rtmp://142.250.10.20:1935/live2/test-key',
     7,
+    'rtmp://a.rtmp.youtube.com/live2',
   );
   assert.ok(args.includes('image2pipe'));
   assert.ok(args.includes('pipe:0'));
+  assert.ok(args.includes('-threads'));
+  assert.ok(args.includes('1'));
   assert.ok(args.includes('-probesize'));
   assert.ok(args.includes('-use_wallclock_as_timestamps'));
   assert.ok(args.includes('-thread_queue_size'));
@@ -70,14 +131,17 @@ test('buildFfmpegStreamArgs uses image2pipe low-latency probe flags, -fps_mode c
   assert.ok(args.includes('cfr'));
   assert.ok(args.includes('-sc_threshold'));
   assert.ok(args.includes('-flush_packets'));
+  assert.ok(args.includes('-rtmp_tcurl'));
+  assert.ok(args.includes('rtmp://a.rtmp.youtube.com/live2'));
   assert.ok(args.includes('-flvflags'));
   assert.ok(args.includes('no_duration_filesize'));
   assert.ok(args.includes('-tune'));
   assert.ok(args.includes('zerolatency'));
   assert.ok(args.includes('ultrafast'));
   assert.equal(args.includes('-shortest'), false);
-  assert.equal(args.at(-1), 'rtmp://a.rtmp.youtube.com/live2/test-key');
+  assert.equal(args.at(-1), 'rtmp://142.250.10.20:1935/live2/test-key');
 
   const legacyArgs = buildFfmpegStreamArgs(DEFAULT_STREAM_CONFIG, 'rtmp://a.rtmp.youtube.com/live2/k', 4);
   assert.ok(legacyArgs.includes('-vsync'));
+  assert.equal(legacyArgs.includes('-rtmp_tcurl'), false);
 });

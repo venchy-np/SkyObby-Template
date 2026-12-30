@@ -75,3 +75,13 @@ test('parseFfmpegVersion extracts version token from ffmpeg -version output', ()
   assert.equal(parseFfmpegVersion(sample), '4.4.2-0ubuntu0.22.04.1+esm17');
   assert.equal(parseFfmpegVersion(''), null);
 });
+
+test('resolveFfmpegBinary prefers system FFmpeg over missing bundled paths on Linux', async () => {
+  const { resolveFfmpegBinary } = await import('./ffmpeg');
+  const resolved = resolveFfmpegBinary('/nonexistent/resources', '/nonexistent/app', {
+    preferSystemOnLinux: true,
+  });
+  // In this Linux container /usr/bin/ffmpeg is installed
+  assert.equal(resolved.source, 'system');
+  assert.ok(resolved.binaryPath && resolved.binaryPath.endsWith('ffmpeg'));
+});
