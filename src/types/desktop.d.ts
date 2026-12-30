@@ -34,6 +34,17 @@ export interface StreamStatusEvent {
   message: string;
   pid?: number;
   level?: 'info' | 'error' | 'log';
+  framesSent?: number;
+  bytesSent?: number;
+  kbps?: number;
+}
+
+export interface DesktopOAuthTokens {
+  ok: boolean;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresIn?: number;
+  error?: string;
 }
 
 export interface StreamConfig {
@@ -45,6 +56,8 @@ export interface StreamConfig {
   liveChatId?: string;
   youtubeApiKey?: string;
   oauthClientId?: string;
+  oauthClientSecret?: string;
+  oauthRefreshToken?: string;
   resolution: StreamResolution;
   aspectRatio?: StreamAspectRatio;
   fps: number;
@@ -75,6 +88,12 @@ export interface DesktopAPI {
   stopLivestream: () => Promise<{ ok: boolean; message: string }>;
   writeStreamFrame: (frameBytes: Uint8Array) => Promise<boolean>;
   onStreamStatus: (callback: (status: StreamStatusEvent) => void) => () => void;
+  startDesktopOAuth: (req: { clientId: string; clientSecret: string }) => Promise<DesktopOAuthTokens>;
+  refreshDesktopOAuth: (req: {
+    clientId: string;
+    clientSecret: string;
+    refreshToken: string;
+  }) => Promise<DesktopOAuthTokens>;
   backupConfig: () => Promise<{ ok: boolean; message: string }>;
   restoreConfig: () => Promise<{ ok: boolean; message: string; config?: StreamConfig | null }>;
   openExternal: (url: string) => Promise<boolean>;

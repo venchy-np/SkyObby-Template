@@ -18,6 +18,8 @@ test('extractVideoId and extractChannelId handle raw IDs and full YouTube URLs',
   assert.equal(extractVideoId('https://youtu.be/dQw4w9WgXcQ'), 'dQw4w9WgXcQ');
   assert.equal(extractChannelId('UC_x5XG1OV2P6uZZ5FSM9Ttw'), 'UC_x5XG1OV2P6uZZ5FSM9Ttw');
   assert.equal(extractChannelId('https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw'), 'UC_x5XG1OV2P6uZZ5FSM9Ttw');
+  assert.equal(extractChannelId('@SkyObbyLive'), '@SkyObbyLive');
+  assert.equal(extractChannelId('https://www.youtube.com/@SkyObbyLive/live'), '@SkyObbyLive');
 });
 
 test('parseLiveChatCommand extracts all supported redeem events', () => {

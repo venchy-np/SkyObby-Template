@@ -128,41 +128,68 @@ export default function App() {
     if (!compCtx) return;
 
     let busy = false;
+    let lastFrameBytes: Uint8Array | null = null;
+    const frameIntervalMs = Math.max(16, Math.round(1000 / fps));
+
     pipeIntervalRef.current = window.setInterval(() => {
-      if (busy) return;
+      if (busy) {
+        // Keep FFmpeg's image2pipe clock fed steadily if a slow software WebGL render is still busy
+        if (lastFrameBytes && window.desktopAPI) {
+          void window.desktopAPI.writeStreamFrame(lastFrameBytes);
+        }
+        return;
+      }
+
       const engine = engineRef.current;
       const gameCanvas = engine?.getCanvas();
-      if (!engine || !gameCanvas || gameCanvas.width === 0 || gameCanvas.height === 0) return;
+      if (!engine || !gameCanvas || gameCanvas.width === 0 || gameCanvas.height === 0) {
+        if (lastFrameBytes && window.desktopAPI) {
+          void window.desktopAPI.writeStreamFrame(lastFrameBytes);
+        }
+        return;
+      }
+
       busy = true;
+      let toBlobStarted = false;
+      try {
+        // Render fresh frame synchronously so WebGL drawing buffer is never cleared/black
+        engine.renderNow();
 
-      // Render fresh frame synchronously so WebGL drawing buffer is never cleared/black
-      engine.renderNow();
+        // Composite clean stream output (no buttons) directly onto the piped video frame
+        drawStreamFrameOverlay(
+          compCtx,
+          width,
+          height,
+          gameCanvas,
+          hudRef.current,
+          enabledCommandsRef.current,
+        );
 
-      // Composite clean stream output (no pause/restart/stream buttons) directly onto the piped video frame
-      drawStreamFrameOverlay(
-        compCtx,
-        width,
-        height,
-        gameCanvas,
-        hudRef.current,
-        enabledCommandsRef.current,
-      );
-
-      compCanvas.toBlob(
-        async (blob) => {
-          try {
-            if (blob && window.desktopAPI) {
-              const buf = new Uint8Array(await blob.arrayBuffer());
-              await window.desktopAPI.writeStreamFrame(buf);
+        toBlobStarted = true;
+        compCanvas.toBlob(
+          async (blob) => {
+            try {
+              if (blob && window.desktopAPI) {
+                const buf = new Uint8Array(await blob.arrayBuffer());
+                if (buf.length > 100) {
+                  lastFrameBytes = buf;
+                  await window.desktopAPI.writeStreamFrame(buf);
+                }
+              }
+            } catch (err) {
+              console.warn('Frame pipe write error:', err);
+            } finally {
+              busy = false;
             }
-          } finally {
-            busy = false;
-          }
-        },
-        'image/jpeg',
-        0.8,
-      );
-    }, Math.round(1000 / fps));
+          },
+          'image/jpeg',
+          0.78,
+        );
+      } catch (err) {
+        console.warn('Frame capture error:', err);
+        if (!toBlobStarted) busy = false;
+      }
+    }, frameIntervalMs);
   };
 
   const handleConfigChange = (cfg: StreamConfig) => {
@@ -207,17 +234,19 @@ export default function App() {
         {desktopStreamActive && (
           <div
             ref={mountRef}
-            className="pointer-events-none fixed -top-[9999px] -left-[9999px] h-[720px] w-[1280px] opacity-0"
+            className="pointer-events-none fixed top-0 left-0 -z-50 h-[720px] w-[1280px] opacity-[0.01]"
             aria-hidden="true"
             tabIndex={-1}
           />
         )}
-        <StreamStudioDashboard
-          hud={hud}
-          onConfigChange={handleConfigChange}
-          onStreamStateChange={handleStreamStateChange}
-          onTriggerRedeem={handleTriggerRedeem}
-        />
+        <div className="relative z-10 h-full w-full">
+          <StreamStudioDashboard
+            hud={hud}
+            onConfigChange={handleConfigChange}
+            onStreamStateChange={handleStreamStateChange}
+            onTriggerRedeem={handleTriggerRedeem}
+          />
+        </div>
         <RedeemSplash toast={hud.activeRedeemToast} />
       </main>
     );

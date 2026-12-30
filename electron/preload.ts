@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { FfmpegInfo, RemuxClipRequest, RemuxClipResult } from './ffmpeg';
 import type { StreamConfig, StreamStatusEvent } from './streaming';
+import type { DesktopOAuthRequest, DesktopOAuthTokens } from './oauth';
 
 export interface DesktopInfo {
   platform: string;
@@ -21,6 +22,12 @@ export interface DesktopAPI {
   stopLivestream: () => Promise<{ ok: boolean; message: string }>;
   writeStreamFrame: (frameBytes: Uint8Array) => Promise<boolean>;
   onStreamStatus: (callback: (status: StreamStatusEvent) => void) => () => void;
+  startDesktopOAuth: (req: DesktopOAuthRequest) => Promise<DesktopOAuthTokens>;
+  refreshDesktopOAuth: (req: {
+    clientId: string;
+    clientSecret: string;
+    refreshToken: string;
+  }) => Promise<DesktopOAuthTokens>;
   backupConfig: () => Promise<{ ok: boolean; message: string }>;
   restoreConfig: () => Promise<{ ok: boolean; message: string; config?: StreamConfig | null }>;
   openExternal: (url: string) => Promise<boolean>;
@@ -44,6 +51,8 @@ const desktopAPI: DesktopAPI = {
     ipcRenderer.on('stream:status', handler);
     return () => ipcRenderer.removeListener('stream:status', handler);
   },
+  startDesktopOAuth: (req) => ipcRenderer.invoke('oauth:start-desktop', req),
+  refreshDesktopOAuth: (req) => ipcRenderer.invoke('oauth:refresh-token', req),
   backupConfig: () => ipcRenderer.invoke('stream:backup-config'),
   restoreConfig: () => ipcRenderer.invoke('stream:restore-config'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),

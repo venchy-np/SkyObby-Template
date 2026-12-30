@@ -4,10 +4,12 @@ import {
   AlertCircle,
   CheckCircle2,
   ChevronDown,
+  Copy,
   Download,
   Eye,
   EyeOff,
   FolderArchive,
+  KeyRound,
   MessageSquare,
   Play,
   Radio,
@@ -23,6 +25,7 @@ import {
 } from 'lucide-react';
 import type { StreamAspectRatio, StreamConfig, StreamResolution } from '../types/desktop';
 import {
+  DESKTOP_OAUTH_REDIRECT_URI,
   YouTubeChatPoller,
   extractChannelId,
   extractVideoId,
@@ -44,7 +47,9 @@ export const DEFAULT_STREAM_STUDIO_CONFIG: StreamConfig = {
   videoId: '',
   liveChatId: '',
   youtubeApiKey: '',
-  oauthClientId: '135919745341-r4u41gg9k35mitqifq48jhcjn35404cs.apps.googleusercontent.com',
+  oauthClientId: '',
+  oauthClientSecret: '',
+  oauthRefreshToken: '',
   resolution: '1280x720',
   aspectRatio: '9:16',
   fps: 30,
@@ -136,8 +141,12 @@ export function StreamStudioDashboard({
 
   const [streamActive, setStreamActive] = useState(false);
   const [streamElapsed, setStreamElapsed] = useState(0);
+  const [streamStats, setStreamStats] = useState<{ frames: number; kbps: number }>({ frames: 0, kbps: 0 });
   const [showStreamKey, setShowStreamKey] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
+  const [showClientSecret, setShowClientSecret] = useState(false);
+  const [showRefreshToken, setShowRefreshToken] = useState(false);
+  const [redirectCopied, setRedirectCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [statusKind, setStatusKind] = useState<'info' | 'success' | 'error'>('info');
 
@@ -178,7 +187,11 @@ export function StreamStudioDashboard({
       config.liveChatId?.trim() ||
       getCachedAccessToken(),
   );
-  const hasChatAuth = Boolean(config.youtubeApiKey?.trim() || getCachedAccessToken());
+  const hasChatAuth = Boolean(
+    config.youtubeApiKey?.trim() ||
+      config.oauthRefreshToken?.trim() ||
+      getCachedAccessToken(),
+  );
   const extractedVideo = config.videoId ? extractVideoId(config.videoId) : '';
   const extractedChannel = config.channelId ? extractChannelId(config.channelId) : '';
   const enabledCount = EVENT_TOGGLE_META.filter((item) => {
@@ -230,9 +243,13 @@ export function StreamStudioDashboard({
       });
       if (window.desktopAPI.onStreamStatus) {
         unsubscribeStatus = window.desktopAPI.onStreamStatus((event) => {
+          if (typeof event.framesSent === 'number') {
+            setStreamStats({ frames: event.framesSent, kbps: event.kbps ?? 0 });
+          }
           addLog(event.message);
           if (!event.active) {
             setStreamActive(false);
+            setStreamStats({ frames: 0, kbps: 0 });
             setStatusKind(event.level === 'error' ? 'error' : 'info');
             setStatusMessage(event.message);
             onStreamStateChange?.(false, configRef.current);
@@ -265,6 +282,60 @@ export function StreamStudioDashboard({
     return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
+  const handleCopyRedirectUri = async () => {
+    try {
+      await navigator.clipboard.writeText(DESKTOP_OAUTH_REDIRECT_URI);
+      setRedirectCopied(true);
+      window.setTimeout(() => setRedirectCopied(false), 1800);
+    } catch {}
+  };
+
+  const handleDesktopOAuthAuthorize = async () => {
+    if (!window.desktopAPI?.startDesktopOAuth) {
+      await handleGoogleSignIn();
+      return;
+    }
+    const clientId = config.oauthClientId?.trim() || '';
+    const clientSecret = config.oauthClientSecret?.trim() || '';
+    if (!clientId || !clientSecret) {
+      setStatusKind('error');
+      setStatusMessage('Enter both OAuth Client ID and OAuth Client Secret before authorizing.');
+      return;
+    }
+    setAuthLoading(true);
+    setStatusKind('info');
+    setStatusMessage('Opening system browser for Google OAuth authorization...');
+    addLog('Starting desktop OAuth loopback server on http://127.0.0.1:3000/auth/callback');
+    try {
+      const res = await window.desktopAPI.startDesktopOAuth({ clientId, clientSecret });
+      if (res.ok && res.accessToken) {
+        try {
+          sessionStorage.setItem('sky_obby_yt_token', res.accessToken);
+        } catch {}
+        if (res.refreshToken) {
+          persistLocal({ ...config, oauthRefreshToken: res.refreshToken });
+        }
+        setAuthUser({ displayName: 'YouTube OAuth Authorized' });
+        setStatusKind('success');
+        setStatusMessage(
+          res.refreshToken
+            ? 'YouTube OAuth authorized! Refresh token saved locally for headless restarts.'
+            : 'YouTube OAuth authorized!',
+        );
+        addLog('Desktop OAuth authorized successfully.');
+      } else {
+        setStatusKind('error');
+        setStatusMessage(res.error || 'OAuth authorization failed.');
+        addLog(`OAuth error: ${res.error || 'failed'}`);
+      }
+    } catch (err: any) {
+      setStatusKind('error');
+      setStatusMessage(err?.message || 'OAuth error');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     setAuthLoading(true);
     setStatusKind('info');
@@ -291,14 +362,41 @@ export function StreamStudioDashboard({
   const handleGoogleSignOut = async () => {
     await signOutGoogle();
     setAuthUser(null);
+    persistLocal({ ...config, oauthRefreshToken: '' });
     setStatusKind('info');
-    setStatusMessage('Signed out of Google account.');
-    addLog('Google account signed out.');
+    setStatusMessage('Cleared OAuth session and refresh token.');
+    addLog('OAuth session cleared.');
   };
 
   const startChatPoller = async (cfg: StreamConfig) => {
     pollerRef.current?.stop();
-    const token = getCachedAccessToken();
+    let token = getCachedAccessToken();
+
+    // Auto-refresh desktop OAuth token silently when refresh token is saved
+    if (
+      !token &&
+      window.desktopAPI?.refreshDesktopOAuth &&
+      cfg.oauthClientId?.trim() &&
+      cfg.oauthClientSecret?.trim() &&
+      cfg.oauthRefreshToken?.trim()
+    ) {
+      addLog('Refreshing Google OAuth access token...');
+      const refreshed = await window.desktopAPI.refreshDesktopOAuth({
+        clientId: cfg.oauthClientId.trim(),
+        clientSecret: cfg.oauthClientSecret.trim(),
+        refreshToken: cfg.oauthRefreshToken.trim(),
+      });
+      if (refreshed.ok && refreshed.accessToken) {
+        token = refreshed.accessToken;
+        try {
+          sessionStorage.setItem('sky_obby_yt_token', token);
+        } catch {}
+        addLog('OAuth access token refreshed.');
+      } else {
+        addLog(`OAuth refresh skipped: ${refreshed.error || 'unknown error'}`);
+      }
+    }
+
     const poller = new YouTubeChatPoller({
       apiKey: cfg.youtubeApiKey || undefined,
       channelId: cfg.channelId || undefined,
@@ -510,7 +608,11 @@ export function StreamStudioDashboard({
             }`}
           >
             <span className={`h-2 w-2 rounded-full ${streamActive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'}`} />
-            <span className="font-mono">{streamActive ? `LIVE ${formatTime(streamElapsed)}` : 'OFFLINE'}</span>
+            <span className="font-mono">
+              {streamActive
+                ? `LIVE ${formatTime(streamElapsed)}${streamStats.frames > 0 ? ` · ${streamStats.kbps} kbps` : ''}`
+                : 'OFFLINE'}
+            </span>
           </div>
 
           {streamActive ? (
@@ -916,91 +1018,25 @@ export function StreamStudioDashboard({
             </>
           )}
 
-          {/* TAB 2: YouTube Chat */}
+          {/* TAB 2: YouTube Chat & OAuth 2.0 */}
           {activeTab === 'chat' && (
             <>
+              {/* Section A: Live Chat Target */}
               <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 space-y-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div>
-                    <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
-                      <UserCheck className="h-4 w-4 text-sky-400" />
-                      Connect YouTube Live Chat
-                    </h2>
-                    <p className="text-[11px] text-slate-400">
-                      Paste your <strong>API v3 Key</strong> + <strong>Video URL</strong> (or Channel ID) — works with Public &amp; Unlisted streams.
-                    </p>
-                  </div>
-
-                  {!isDesktop &&
-                    (authUser ? (
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-emerald-400">
-                          {authUser.displayName || authUser.email}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={handleGoogleSignOut}
-                          className="cursor-pointer rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                        >
-                          Sign Out
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleGoogleSignIn}
-                        disabled={authLoading}
-                        className="shrink-0 cursor-pointer rounded-lg bg-white px-3.5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 disabled:opacity-60"
-                      >
-                        {authLoading ? 'Opening...' : 'Google Sign-In'}
-                      </button>
-                    ))}
+                <div>
+                  <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                    <MessageSquare className="h-4 w-4 text-sky-400" />
+                    YouTube Live Chat Target
+                  </h2>
+                  <p className="text-[11px] text-slate-400">
+                    Provide your <strong>@handle</strong>, <strong>Channel ID (UC...)</strong>, <strong>Video URL/ID</strong>, or direct <strong>Live Chat ID</strong>.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                   <div className="space-y-1.5">
-                    <div className="flex items-center justify-between">
-                      <label htmlFor="cfg-api-key" className="text-xs font-semibold text-slate-200">
-                        YouTube Data API v3 Key
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => setShowApiKey((v) => !v)}
-                        className="cursor-pointer text-[11px] font-medium text-sky-400 hover:underline"
-                      >
-                        {showApiKey ? 'Hide' : 'Show'}
-                      </button>
-                    </div>
-                    <input
-                      id="cfg-api-key"
-                      type={showApiKey ? 'text' : 'password'}
-                      value={config.youtubeApiKey || ''}
-                      onChange={(e) => persistLocal({ ...config, youtubeApiKey: e.target.value })}
-                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                      placeholder="AIzaSy..."
-                    />
-                  </div>
-
-                  <div className="space-y-1.5">
-                    <label htmlFor="cfg-video-id" className="text-xs font-semibold text-slate-200">
-                      Livestream URL or Video ID
-                    </label>
-                    <input
-                      id="cfg-video-id"
-                      type="text"
-                      value={config.videoId || ''}
-                      onChange={(e) => persistLocal({ ...config, videoId: e.target.value })}
-                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                      placeholder="https://youtube.com/live/... or 11-char ID"
-                    />
-                    {config.videoId && extractedVideo && extractedVideo !== config.videoId.trim() && (
-                      <p className="text-[10px] text-emerald-400">Detected Video ID: {extractedVideo}</p>
-                    )}
-                  </div>
-
-                  <div className="space-y-1.5">
                     <label htmlFor="cfg-channel-id" className="text-xs font-semibold text-slate-200">
-                      Channel URL or ID <span className="font-normal text-slate-500">(optional)</span>
+                      YouTube @Handle or Channel ID
                     </label>
                     <input
                       id="cfg-channel-id"
@@ -1008,16 +1044,33 @@ export function StreamStudioDashboard({
                       value={config.channelId || ''}
                       onChange={(e) => persistLocal({ ...config, channelId: e.target.value })}
                       className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                      placeholder="UCxxxxxxxxxxxxxxxx"
+                      placeholder="@yourhandle or UCxxxxxxxxxxxxxxxx"
                     />
                     {config.channelId && extractedChannel && extractedChannel !== config.channelId.trim() && (
-                      <p className="text-[10px] text-emerald-400">Detected Channel ID: {extractedChannel}</p>
+                      <p className="text-[10px] text-emerald-400">Detected: {extractedChannel}</p>
                     )}
                   </div>
 
                   <div className="space-y-1.5">
+                    <label htmlFor="cfg-video-id" className="text-xs font-semibold text-slate-200">
+                      Broadcast / Video ID or URL <span className="font-normal text-slate-500">(optional)</span>
+                    </label>
+                    <input
+                      id="cfg-video-id"
+                      type="text"
+                      value={config.videoId || ''}
+                      onChange={(e) => persistLocal({ ...config, videoId: e.target.value })}
+                      className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                      placeholder="https://youtube.com/live/..."
+                    />
+                    {config.videoId && extractedVideo && extractedVideo !== config.videoId.trim() && (
+                      <p className="text-[10px] text-emerald-400">Detected Video ID: {extractedVideo}</p>
+                    )}
+                  </div>
+
+                  <div className="md:col-span-2 space-y-1.5">
                     <label htmlFor="cfg-chat-id" className="text-xs font-semibold text-slate-200">
-                      Direct Live Chat ID <span className="font-normal text-slate-500">(optional)</span>
+                      Direct Live Chat ID <span className="font-normal text-slate-500">(optional override)</span>
                     </label>
                     <input
                       id="cfg-chat-id"
@@ -1025,16 +1078,154 @@ export function StreamStudioDashboard({
                       value={config.liveChatId || ''}
                       onChange={(e) => persistLocal({ ...config, liveChatId: e.target.value })}
                       className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
-                      placeholder="Auto-resolved from Video or Channel"
+                      placeholder="Cg0KC..."
                     />
                   </div>
                 </div>
+              </section>
 
-                {isDesktop && (
-                  <p className="rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px] text-slate-400">
-                    Desktop tip: API v3 Key + Livestream URL works directly without browser popup logins.
-                  </p>
-                )}
+              {/* Section B: YouTube API Access (API Key and/or OAuth 2.0) */}
+              <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 space-y-4">
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-emerald-400" />
+                      YouTube API Access (API Key &amp; OAuth 2.0)
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      Fill in a <strong>YouTube Data API v3 Key</strong>, <strong>Google OAuth 2.0</strong> credentials, or both. All keys save strictly locally.
+                    </p>
+                  </div>
+
+                  {authUser || config.oauthRefreshToken?.trim() ? (
+                    <div className="flex shrink-0 items-center gap-2">
+                      <span className="rounded-lg border border-emerald-700/60 bg-emerald-950/50 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                        {authUser?.displayName || 'Refresh Token Saved'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleGoogleSignOut}
+                        className="cursor-pointer rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleDesktopOAuthAuthorize}
+                      disabled={authLoading}
+                      className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3.5 py-2 text-xs font-bold text-slate-900 hover:bg-slate-100 disabled:opacity-60"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      {authLoading ? 'Waiting in browser...' : 'Authorize YouTube'}
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label htmlFor="cfg-api-key" className="text-xs font-semibold text-slate-200">
+                      YouTube Data API v3 Key
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="cfg-api-key"
+                        type={showApiKey ? 'text' : 'password'}
+                        value={config.youtubeApiKey || ''}
+                        onChange={(e) => persistLocal({ ...config, youtubeApiKey: e.target.value })}
+                        className="flex-1 rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                        placeholder="AIzaSy..."
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowApiKey((v) => !v)}
+                        className="w-16 shrink-0 cursor-pointer rounded-xl border border-slate-700/80 bg-slate-800 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                      >
+                        {showApiKey ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                    <div className="space-y-1.5">
+                      <label htmlFor="cfg-oauth-client-id" className="text-xs font-semibold text-slate-200">
+                        OAuth Client ID
+                      </label>
+                      <input
+                        id="cfg-oauth-client-id"
+                        type="text"
+                        value={config.oauthClientId || ''}
+                        onChange={(e) => persistLocal({ ...config, oauthClientId: e.target.value })}
+                        className="w-full rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                        placeholder="xxxx.apps.googleusercontent.com"
+                      />
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label htmlFor="cfg-oauth-client-secret" className="text-xs font-semibold text-slate-200">
+                        OAuth Client Secret
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          id="cfg-oauth-client-secret"
+                          type={showClientSecret ? 'text' : 'password'}
+                          value={config.oauthClientSecret || ''}
+                          onChange={(e) => persistLocal({ ...config, oauthClientSecret: e.target.value })}
+                          className="flex-1 min-w-0 rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                          placeholder="GOCSPX-..."
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowClientSecret((v) => !v)}
+                          className="w-16 shrink-0 cursor-pointer rounded-xl border border-slate-700/80 bg-slate-800 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                        >
+                          {showClientSecret ? 'Hide' : 'Show'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="cfg-oauth-refresh" className="text-xs font-semibold text-slate-200">
+                      OAuth Refresh Token <span className="font-normal text-slate-500">(optional headless login — auto-filled when authorized)</span>
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="cfg-oauth-refresh"
+                        type={showRefreshToken ? 'text' : 'password'}
+                        value={config.oauthRefreshToken || ''}
+                        onChange={(e) => persistLocal({ ...config, oauthRefreshToken: e.target.value })}
+                        className="flex-1 min-w-0 rounded-xl border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-xs text-white placeholder:text-slate-600 focus:border-blue-500 focus:outline-none"
+                        placeholder="Leave blank to authorize via Authorize YouTube button"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowRefreshToken((v) => !v)}
+                        className="w-16 shrink-0 cursor-pointer rounded-xl border border-slate-700/80 bg-slate-800 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                      >
+                        {showRefreshToken ? 'Hide' : 'Show'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3.5 py-2.5 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <span className="text-slate-400">OAuth Redirect URI:</span>
+                      <code className="rounded bg-slate-900 px-2 py-0.5 font-mono text-slate-200 break-all">
+                        {DESKTOP_OAUTH_REDIRECT_URI}
+                      </code>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyRedirectUri}
+                      className="flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {redirectCopied ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
 
                 <div className="flex flex-col gap-3 border-t border-slate-800/80 pt-3.5 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-2 text-xs text-slate-300 min-w-0">

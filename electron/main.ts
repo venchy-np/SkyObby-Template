@@ -16,6 +16,12 @@ import {
   setStreamStatusListener,
   type StreamConfig,
 } from './streaming';
+import {
+  cancelPendingOAuth,
+  refreshGoogleAccessToken,
+  startDesktopOAuthFlow,
+  type DesktopOAuthRequest,
+} from './oauth';
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -135,6 +141,28 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.handle('oauth:start-desktop', async (_event, req: DesktopOAuthRequest) => {
+    const result = await startDesktopOAuthFlow(req, async (url) => {
+      await shell.openExternal(url);
+    });
+    if (result.ok && result.refreshToken) {
+      const current = loadStreamConfig();
+      saveStreamConfig({
+        ...current,
+        oauthClientId: req.clientId.trim(),
+        oauthClientSecret: req.clientSecret.trim(),
+        oauthRefreshToken: result.refreshToken,
+      });
+    }
+    return result;
+  });
+
+  ipcMain.handle(
+    'oauth:refresh-token',
+    (_event, req: { clientId: string; clientSecret: string; refreshToken: string }) =>
+      refreshGoogleAccessToken(req),
+  );
+
   ipcMain.handle('app:open-external', async (_event, url: string) => {
     if (!isSafeExternalUrl(url)) return false;
     await shell.openExternal(url);
@@ -202,10 +230,12 @@ if (!hasSingleInstanceLock) {
   });
 
   app.on('before-quit', () => {
+    cancelPendingOAuth();
     stopYouTubeLivestream();
   });
 
   app.on('window-all-closed', () => {
+    cancelPendingOAuth();
     stopYouTubeLivestream();
     if (process.platform !== 'darwin') {
       app.quit();

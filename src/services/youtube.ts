@@ -21,6 +21,7 @@ const firebaseConfig: Record<string, string> = {
 };
 
 const ALL_COMMANDS_LABEL = ALL_REDEEM_KINDS.map((k) => REDEEM_META[k].command).join(', ');
+export const DESKTOP_OAUTH_REDIRECT_URI = 'http://127.0.0.1:3000/auth/callback';
 
 export function getFirebaseConfig() {
   return firebaseConfig;
@@ -54,17 +55,20 @@ export function extractVideoId(input: string): string {
 }
 
 /**
- * Extracts a YouTube Channel ID (UC...) from either a raw ID or a youtube.com/channel/UC... URL.
+ * Extracts a YouTube Channel ID (UC...) or @handle from raw input or a YouTube URL.
  */
 export function extractChannelId(input: string): string {
   const trimmed = input.trim();
   if (!trimmed) return '';
   if (/^UC[a-zA-Z0-9_-]{20,}$/.test(trimmed)) return trimmed;
+  if (/^@[a-zA-Z0-9._-]+$/.test(trimmed)) return trimmed;
   try {
     const url = new URL(trimmed);
     const parts = url.pathname.split('/').filter(Boolean);
     const idx = parts.findIndex((p) => p === 'channel');
     if (idx >= 0 && parts[idx + 1]) return parts[idx + 1];
+    const handlePart = parts.find((p) => p.startsWith('@'));
+    if (handlePart) return handlePart;
   } catch {
     // Not a URL — return raw input
   }
@@ -302,9 +306,21 @@ export class YouTubeChatPoller {
       throw new Error(`Video "${vId}" does not have an active live chat. Check that the stream is Public or Unlisted and chat is enabled.`);
     }
 
-    // 3. Channel ID or channel URL
+    // 3. Channel ID (UC...) or @handle
     if (channelId && channelId.trim()) {
-      const cId = extractChannelId(channelId);
+      let cId = extractChannelId(channelId);
+      if (cId.startsWith('@')) {
+        const handleUrl = new URL('https://www.googleapis.com/youtube/v3/channels');
+        handleUrl.searchParams.set('part', 'id');
+        handleUrl.searchParams.set('forHandle', cId.replace(/^@/, ''));
+        const handleData = await this.fetchYouTubeJson(handleUrl);
+        const resolvedId = handleData.items?.[0]?.id;
+        if (!resolvedId) {
+          throw new Error(`Could not find YouTube channel for handle "${cId}".`);
+        }
+        cId = resolvedId;
+      }
+
       const searchUrl = new URL('https://www.googleapis.com/youtube/v3/search');
       searchUrl.searchParams.set('part', 'snippet');
       searchUrl.searchParams.set('channelId', cId);

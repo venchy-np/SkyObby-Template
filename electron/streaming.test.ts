@@ -42,7 +42,7 @@ test('sanitizeStreamText redacts the YouTube stream key from logs', () => {
   );
 });
 
-test('buildFfmpegStreamArgs uses image2pipe, thread_queue_size 64, zerolatency, explicit mapping, and yuv420p', () => {
+test('buildFfmpegStreamArgs uses image2pipe low-latency probe flags, -fps_mode cfr on FFmpeg 6+, and flvflags', () => {
   const args = buildFfmpegStreamArgs(
     {
       ...DEFAULT_STREAM_CONFIG,
@@ -54,21 +54,30 @@ test('buildFfmpegStreamArgs uses image2pipe, thread_queue_size 64, zerolatency, 
       videoBitrateKbps: 3000,
     },
     'rtmp://a.rtmp.youtube.com/live2/test-key',
+    7,
   );
   assert.ok(args.includes('image2pipe'));
   assert.ok(args.includes('pipe:0'));
+  assert.ok(args.includes('-probesize'));
+  assert.ok(args.includes('-use_wallclock_as_timestamps'));
   assert.ok(args.includes('-thread_queue_size'));
   assert.ok(args.includes('64'));
   assert.ok(args.includes('-map'));
   assert.ok(args.includes('0:v:0'));
   assert.ok(args.includes('1:a:0'));
-  assert.ok(args.includes('scale=1080:1920,format=yuv420p'));
-  assert.ok(args.includes('-vsync'));
+  assert.ok(args.includes('setpts=PTS-STARTPTS,scale=1080:1920,format=yuv420p'));
+  assert.ok(args.includes('-fps_mode'));
   assert.ok(args.includes('cfr'));
   assert.ok(args.includes('-sc_threshold'));
+  assert.ok(args.includes('-flush_packets'));
+  assert.ok(args.includes('-flvflags'));
+  assert.ok(args.includes('no_duration_filesize'));
   assert.ok(args.includes('-tune'));
   assert.ok(args.includes('zerolatency'));
   assert.ok(args.includes('ultrafast'));
   assert.equal(args.includes('-shortest'), false);
   assert.equal(args.at(-1), 'rtmp://a.rtmp.youtube.com/live2/test-key');
+
+  const legacyArgs = buildFfmpegStreamArgs(DEFAULT_STREAM_CONFIG, 'rtmp://a.rtmp.youtube.com/live2/k', 4);
+  assert.ok(legacyArgs.includes('-vsync'));
 });

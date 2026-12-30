@@ -1,7 +1,7 @@
 import { spawn, ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveFfmpegBinary } from './ffmpeg';
+import { getFfmpegInfo, resolveFfmpegBinary } from './ffmpeg';
 
 let electronApp: any = null;
 try {
@@ -20,6 +20,9 @@ export interface StreamStatusEvent {
   message: string;
   pid?: number;
   level?: 'info' | 'error' | 'log';
+  framesSent?: number;
+  bytesSent?: number;
+  kbps?: number;
 }
 
 export interface StreamConfig {
@@ -31,6 +34,8 @@ export interface StreamConfig {
   liveChatId?: string;
   youtubeApiKey?: string;
   oauthClientId?: string;
+  oauthClientSecret?: string;
+  oauthRefreshToken?: string;
   resolution: StreamResolution;
   aspectRatio?: StreamAspectRatio;
   fps: number;
@@ -59,7 +64,9 @@ export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   videoId: '',
   liveChatId: '',
   youtubeApiKey: '',
-  oauthClientId: '135919745341-r4u41gg9k35mitqifq48jhcjn35404cs.apps.googleusercontent.com',
+  oauthClientId: '',
+  oauthClientSecret: '',
+  oauthRefreshToken: '',
   resolution: '1280x720',
   aspectRatio: '9:16',
   fps: 30,
@@ -80,10 +87,15 @@ export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   jumpBoostMultiplier: 1.75,
 };
 
-const MAX_STDIN_BACKPRESSURE_BYTES = 512 * 1024;
+const MAX_STDIN_BACKPRESSURE_BYTES = 1024 * 1024;
 
 let activeStreamProcess: ChildProcess | null = null;
 let streamStatusCallback: ((status: StreamStatusEvent) => void) | null = null;
+let framesSent = 0;
+let bytesSent = 0;
+let lastStatsMs = 0;
+let lastStatsBytes = 0;
+let statsInterval: ReturnType<typeof setInterval> | null = null;
 
 export function setStreamStatusListener(cb: (status: StreamStatusEvent) => void): void {
   streamStatusCallback = cb;
@@ -101,6 +113,12 @@ export function sanitizeStreamText(text: string, streamKey?: string): string {
   const key = streamKey?.trim();
   if (!key || key.length < 4) return text;
   return text.split(key).join('****');
+}
+
+export function parseFfmpegMajorVersion(versionText?: string | null): number {
+  if (!versionText) return 6;
+  const match = versionText.match(/(\d+)\./);
+  return match ? Number(match[1]) : 6;
 }
 
 function getConfigFilePath(): string {
@@ -132,13 +150,18 @@ export function buildRtmpTarget(rtmpUrl: string, streamKey: string): string {
   return `${base}/${key}`;
 }
 
-export function buildFfmpegStreamArgs(config: StreamConfig, rtmpTarget: string): string[] {
+export function buildFfmpegStreamArgs(
+  config: StreamConfig,
+  rtmpTarget: string,
+  ffmpegMajorVersion = 6,
+): string[] {
   const { width, height } = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
   const fps = Math.max(15, Math.min(60, Number(config.fps) || 30));
   const videoBitrate = Math.max(1000, Math.min(15000, Number(config.videoBitrateKbps) || 3500));
   const audioBitrate = Math.max(64, Math.min(320, Number(config.audioBitrateKbps) || 128));
   const preset = config.cpuPreset || 'ultrafast';
   const usePipe = config.captureSource !== 'testsrc';
+  const cfrFlags = ffmpegMajorVersion >= 6 ? ['-fps_mode', 'cfr'] : ['-vsync', 'cfr'];
 
   const videoInputArgs = usePipe
     ? [
@@ -146,6 +169,12 @@ export function buildFfmpegStreamArgs(config: StreamConfig, rtmpTarget: string):
         '64',
         '-f',
         'image2pipe',
+        '-probesize',
+        '32k',
+        '-analyzeduration',
+        '0',
+        '-use_wallclock_as_timestamps',
+        '1',
         '-vcodec',
         'mjpeg',
         '-framerate',
@@ -181,9 +210,8 @@ export function buildFfmpegStreamArgs(config: StreamConfig, rtmpTarget: string):
     '-map',
     '1:a:0',
     '-vf',
-    `scale=${width}:${height},format=yuv420p`,
-    '-vsync',
-    'cfr',
+    usePipe ? `setpts=PTS-STARTPTS,scale=${width}:${height},format=yuv420p` : `scale=${width}:${height},format=yuv420p`,
+    ...cfrFlags,
     '-r',
     String(fps),
     '-c:v',
@@ -212,6 +240,10 @@ export function buildFfmpegStreamArgs(config: StreamConfig, rtmpTarget: string):
     `${audioBitrate}k`,
     '-ar',
     '44100',
+    '-flush_packets',
+    '1',
+    '-flvflags',
+    'no_duration_filesize',
     '-f',
     'flv',
     rtmpTarget,
@@ -279,18 +311,29 @@ export function writeStreamFrame(frameBytes: Uint8Array): boolean {
     return false;
   }
   try {
-    proc.stdin.write(Buffer.from(frameBytes));
+    const buf = Buffer.from(frameBytes);
+    if (buf.length < 100) return false;
+    proc.stdin.write(buf);
+    framesSent += 1;
+    bytesSent += buf.length;
     return true;
   } catch {
     return false;
   }
 }
 
-export function startYouTubeLivestream(
+function clearStatsTimer(): void {
+  if (statsInterval) {
+    clearInterval(statsInterval);
+    statsInterval = null;
+  }
+}
+
+export async function startYouTubeLivestream(
   config: StreamConfig,
   resourcesPath?: string,
   appRootDir?: string,
-): { ok: boolean; message: string } {
+): Promise<{ ok: boolean; message: string }> {
   if (activeStreamProcess) {
     return { ok: true, message: 'Livestream is already running.' };
   }
@@ -313,12 +356,22 @@ export function startYouTubeLivestream(
     return { ok: false, message: 'YouTube Stream Key is required.' };
   }
 
+  let majorVersion = 6;
+  try {
+    const info = await getFfmpegInfo(resourcesPath, appRootDir);
+    majorVersion = parseFfmpegMajorVersion(info.version);
+  } catch {}
+
   const rtmpTarget = buildRtmpTarget(config.youtubeRtmpUrl, config.youtubeStreamKey);
-  const args = buildFfmpegStreamArgs(config, rtmpTarget);
+  const args = buildFfmpegStreamArgs(config, rtmpTarget, majorVersion);
   const usePipe = config.captureSource !== 'testsrc';
   const dims = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
   let lastErrorLine = '';
   let stoppedByUser = false;
+  framesSent = 0;
+  bytesSent = 0;
+  lastStatsMs = Date.now();
+  lastStatsBytes = 0;
 
   try {
     const child = spawn(ffmpegBin, args, {
@@ -328,7 +381,32 @@ export function startYouTubeLivestream(
 
     activeStreamProcess = child;
 
-    // Prevent unhandled EPIPE crash if FFmpeg closes stdin early (e.g., bad RTMP key)
+    clearStatsTimer();
+    statsInterval = setInterval(() => {
+      if (activeStreamProcess !== child) return;
+      const now = Date.now();
+      const dtSec = Math.max(0.5, (now - lastStatsMs) / 1000);
+      const deltaBytes = bytesSent - lastStatsBytes;
+      const kbps = Math.round((deltaBytes * 8) / 1000 / dtSec);
+      lastStatsMs = now;
+      lastStatsBytes = bytesSent;
+      if (usePipe) {
+        emitStatus({
+          active: true,
+          level: 'log',
+          pid: child.pid,
+          framesSent,
+          bytesSent,
+          kbps,
+          message:
+            framesSent === 0
+              ? 'Waiting for game frames from offscreen canvas...'
+              : `Sending ${framesSent} frames (${Math.round(bytesSent / 1024)} KB total, ~${kbps} kbps input)`,
+        });
+      }
+    }, 2500);
+    statsInterval.unref?.();
+
     child.stdin?.on('error', (err) => {
       const safe = sanitizeStreamText(err.message, config.youtubeStreamKey);
       if (!stoppedByUser) {
@@ -341,6 +419,8 @@ export function startYouTubeLivestream(
       level: 'info',
       message: `Streaming ${dims.width}x${dims.height} @ ${config.fps}fps (${config.cpuPreset || 'ultrafast'})`,
       pid: child.pid,
+      framesSent: 0,
+      bytesSent: 0,
     });
 
     child.stdout?.on('data', (chunk) => {
@@ -359,28 +439,39 @@ export function startYouTubeLivestream(
     });
 
     child.on('error', (err) => {
+      clearStatsTimer();
       const safe = sanitizeStreamText(err.message, config.youtubeStreamKey);
       console.error('FFmpeg process error:', safe);
       if (activeStreamProcess === child) activeStreamProcess = null;
       emitStatus({ active: false, level: 'error', message: `FFmpeg error: ${safe}` });
     });
 
-    child.on('close', (code) => {
-      console.log(`FFmpeg process exited with code ${code}`);
+    child.on('close', (code, signal) => {
+      clearStatsTimer();
+      console.log(`FFmpeg process exited with code=${code} signal=${signal} framesSent=${framesSent}`);
       if (activeStreamProcess === child) activeStreamProcess = null;
-      if (code === 0 || code === null || stoppedByUser) {
-        emitStatus({ active: false, level: 'info', message: 'Stream ended cleanly.' });
+      if (stoppedByUser) {
+        emitStatus({
+          active: false,
+          level: 'info',
+          message: `Stream stopped (${framesSent} frames sent).`,
+        });
+      } else if (code === 0) {
+        emitStatus({
+          active: false,
+          level: 'info',
+          message: `Stream exited (code 0, ${framesSent} frames sent).${lastErrorLine ? ` Last: ${lastErrorLine}` : ''}`,
+        });
       } else {
-        const detail = lastErrorLine ? ` — ${lastErrorLine}` : '';
+        const detail = lastErrorLine ? ` — ${lastErrorLine}` : signal ? ` (signal ${signal})` : '';
         emitStatus({
           active: false,
           level: 'error',
-          message: `FFmpeg exited (code ${code})${detail}`,
+          message: `FFmpeg exited (code ${code ?? 'null'}, ${framesSent} frames sent)${detail}`,
         });
       }
     });
 
-    // Attach stop flag hook for graceful shutdown message
     (child as any).__markUserStopped = () => {
       stoppedByUser = true;
     };
@@ -390,6 +481,7 @@ export function startYouTubeLivestream(
       message: `Livestream started: ${dims.width}x${dims.height} @ ${config.fps}fps (PID ${child.pid}).`,
     };
   } catch (err: any) {
+    clearStatsTimer();
     activeStreamProcess = null;
     return {
       ok: false,
@@ -399,6 +491,7 @@ export function startYouTubeLivestream(
 }
 
 export function stopYouTubeLivestream(): { ok: boolean; message: string } {
+  clearStatsTimer();
   if (!activeStreamProcess) {
     return { ok: true, message: 'No active livestream is running.' };
   }
@@ -418,7 +511,7 @@ export function stopYouTubeLivestream(): { ok: boolean; message: string } {
       } catch {}
     }, 2500);
     forceKillTimer.unref?.();
-    emitStatus({ active: false, level: 'info', message: 'Livestream stopped.' });
+    emitStatus({ active: false, level: 'info', message: `Livestream stopped (${framesSent} frames sent).` });
     return { ok: true, message: 'Livestream stopped successfully.' };
   } catch (err: any) {
     activeStreamProcess = null;
