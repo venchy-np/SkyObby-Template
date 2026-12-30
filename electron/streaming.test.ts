@@ -145,3 +145,49 @@ test('buildFfmpegStreamArgs uses image2pipe low-latency flags, single-threaded d
   assert.ok(legacyArgs.includes('-vsync'));
   assert.equal(legacyArgs.includes('-rtmp_tcurl'), false);
 });
+
+test('buildFfmpegStreamArgs loops MP3 BGM with volume filter when enabled and falls back to anullsrc when muted or 0%', () => {
+  const withBgm = buildFfmpegStreamArgs(
+    {
+      ...DEFAULT_STREAM_CONFIG,
+      audioEnabled: true,
+      gameVolume: 65,
+    },
+    'rtmp://a.rtmp.youtube.com/live2/k',
+    7,
+    undefined,
+    '/tmp/custom-track.mp3',
+  );
+  assert.ok(withBgm.includes('-stream_loop'));
+  assert.ok(withBgm.includes('/tmp/custom-track.mp3'));
+  assert.ok(withBgm.includes('-af'));
+  assert.ok(withBgm.includes('aresample=async=1,volume=0.65'));
+  assert.equal(withBgm.includes('anullsrc=channel_layout=stereo:sample_rate=44100'), false);
+
+  const mutedArgs = buildFfmpegStreamArgs(
+    {
+      ...DEFAULT_STREAM_CONFIG,
+      audioEnabled: false,
+      gameVolume: 80,
+    },
+    'rtmp://a.rtmp.youtube.com/live2/k',
+    7,
+    undefined,
+    '/tmp/custom-track.mp3',
+  );
+  assert.ok(mutedArgs.includes('anullsrc=channel_layout=stereo:sample_rate=44100'));
+  assert.equal(mutedArgs.includes('/tmp/custom-track.mp3'), false);
+
+  const zeroVolArgs = buildFfmpegStreamArgs(
+    {
+      ...DEFAULT_STREAM_CONFIG,
+      audioEnabled: true,
+      gameVolume: 0,
+    },
+    'rtmp://a.rtmp.youtube.com/live2/k',
+    7,
+    undefined,
+    '/tmp/custom-track.mp3',
+  );
+  assert.ok(zeroVolArgs.includes('anullsrc=channel_layout=stereo:sample_rate=44100'));
+});

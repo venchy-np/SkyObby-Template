@@ -30,6 +30,7 @@ export interface DesktopAPI {
   }) => Promise<DesktopOAuthTokens>;
   backupConfig: () => Promise<{ ok: boolean; message: string }>;
   restoreConfig: () => Promise<{ ok: boolean; message: string; config?: StreamConfig | null }>;
+  selectBgmFile: () => Promise<{ ok: boolean; path?: string; name?: string; message?: string }>;
   openExternal: (url: string) => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
   quit: () => Promise<void>;
@@ -55,6 +56,7 @@ const desktopAPI: DesktopAPI = {
   refreshDesktopOAuth: (req) => ipcRenderer.invoke('oauth:refresh-token', req),
   backupConfig: () => ipcRenderer.invoke('stream:backup-config'),
   restoreConfig: () => ipcRenderer.invoke('stream:restore-config'),
+  selectBgmFile: () => ipcRenderer.invoke('stream:select-bgm'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('app:toggle-fullscreen'),
   quit: () => ipcRenderer.invoke('app:quit'),

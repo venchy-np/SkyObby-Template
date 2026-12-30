@@ -61,5 +61,15 @@ test('SoundEngine handles ASMR SFX, music mode, mute toggle, and dispose safely 
   assert.equal(engine.toggleMute(), false);
   assert.equal(engine.isMuted(), false);
 
+  assert.equal(engine.getVolume(), 80);
+  engine.setVolume(45);
+  assert.equal(engine.getVolume(), 45);
+  engine.setVolume(150);
+  assert.equal(engine.getVolume(), 100);
+  engine.setVolume(-10);
+  assert.equal(engine.getVolume(), 0);
+  engine.setCustomBgmUrl('/custom/my-track.mp3');
+  engine.setCustomBgmUrl(null);
+
   engine.dispose();
 });

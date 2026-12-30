@@ -88,6 +88,7 @@ export default function App() {
       setHud(snapshot);
     });
     engineRef.current = engine;
+    engine.setKeepRunningInBackground(isDesktopStudio);
     // Start muted so preview/stream-only never blasts unwanted background music locally
     engine.setMuted(true);
     engine.startGame();
@@ -100,7 +101,7 @@ export default function App() {
       engine.dispose();
       engineRef.current = null;
     };
-  }, [shouldRunEngine]);
+  }, [shouldRunEngine, isDesktopStudio]);
 
   const stopFramePipe = () => {
     if (pipeIntervalRef.current !== null) {
@@ -129,12 +130,15 @@ export default function App() {
 
     let busy = false;
     let lastFrameBytes: Uint8Array | null = null;
+    let lastWriteMs = 0;
     const frameIntervalMs = Math.max(16, Math.round(1000 / fps));
 
     pipeIntervalRef.current = window.setInterval(() => {
       if (busy) {
-        // Keep FFmpeg's image2pipe clock fed steadily if a slow software WebGL render is still busy
-        if (lastFrameBytes && window.desktopAPI) {
+        // Keep FFmpeg's image2pipe clock fed steadily without flooding IPC while WebGL/encoder is busy
+        const now = performance.now();
+        if (lastFrameBytes && window.desktopAPI && now - lastWriteMs >= 100) {
+          lastWriteMs = now;
           void window.desktopAPI.writeStreamFrame(lastFrameBytes);
         }
         return;
@@ -143,7 +147,9 @@ export default function App() {
       const engine = engineRef.current;
       const gameCanvas = engine?.getCanvas();
       if (!engine || !gameCanvas || gameCanvas.width === 0 || gameCanvas.height === 0) {
-        if (lastFrameBytes && window.desktopAPI) {
+        const now = performance.now();
+        if (lastFrameBytes && window.desktopAPI && now - lastWriteMs >= 100) {
+          lastWriteMs = now;
           void window.desktopAPI.writeStreamFrame(lastFrameBytes);
         }
         return;
@@ -173,6 +179,7 @@ export default function App() {
                 const buf = new Uint8Array(await blob.arrayBuffer());
                 if (buf.length > 100) {
                   lastFrameBytes = buf;
+                  lastWriteMs = performance.now();
                   await window.desktopAPI.writeStreamFrame(buf);
                 }
               }
@@ -198,6 +205,9 @@ export default function App() {
     setEnabledCommands(enabled);
     if (cfg.eventCooldownSeconds !== undefined) {
       engineRef.current?.setEventCooldownDuration(cfg.eventCooldownSeconds);
+    }
+    if (!isDesktopStudio) {
+      engineRef.current?.setVolume(cfg.gameVolume ?? 80);
     }
   };
 

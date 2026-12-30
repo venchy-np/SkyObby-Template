@@ -96,6 +96,8 @@ export function computeCoverCrop(
   };
 }
 
+const _chipBgCache = new Map<string, string>();
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
   if (clean.length !== 6) return `rgba(30, 41, 59, ${alpha})`;
@@ -110,7 +112,12 @@ function hexToRgba(hex: string, alpha: number): string {
 }
 
 export function getCommandChipBackground(accentHex: string): string {
-  return hexToRgba(accentHex, 0.88);
+  let cached = _chipBgCache.get(accentHex);
+  if (!cached) {
+    cached = hexToRgba(accentHex, 0.88);
+    _chipBgCache.set(accentHex, cached);
+  }
+  return cached;
 }
 
 function drawRoundedRect(
@@ -129,6 +136,40 @@ function drawRoundedRect(
   ctx.arcTo(x, y + h, x, y, radius);
   ctx.arcTo(x, y, x + w, y, radius);
   ctx.closePath();
+}
+
+// Offscreen caches so expensive shadowBlur, measureText, and groupCommandRows
+// only run when visible overlay values actually change (instead of 30x/sec!)
+interface StaticOverlayCache {
+  key: string;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  maxRowW: number;
+  commandsBottomY: number;
+}
+
+interface ActivePillCache {
+  key: string;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  pillW: number;
+  pillH: number;
+  drawX: number;
+  drawY: number;
+  activeCardBottom: number;
+}
+
+let _staticCache: StaticOverlayCache | null = null;
+let _activePillCache: ActivePillCache | null = null;
+
+function createOffscreen(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  return { canvas, ctx };
 }
 
 /**
@@ -151,98 +192,142 @@ export function drawStreamFrameOverlay(
   const s = Math.max(0.7, Math.min(1.85, Math.min(outW, outH) / 720));
   const pad = Math.round(18 * s);
 
-  // 1. Top-Left Stage card
+  // 1 & 2. Top-Left Stage card + clustered command list (cached on offscreen layer)
   const cardW = Math.round(192 * s);
   const cardH = Math.round(52 * s);
-  ctx.save();
-  ctx.shadowColor = 'rgba(18, 52, 112, 0.18)';
-  ctx.shadowBlur = 14 * s;
-  ctx.shadowOffsetY = 4 * s;
-  drawRoundedRect(ctx, pad, pad, cardW, cardH, 12 * s);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.93)';
-  ctx.fill();
-  ctx.restore();
+  const enabledKey = enabledKinds.join(',');
+  const stageProgClamped = Math.max(0.06, Math.min(1, hud.stageProgress / 100));
+  const staticKey = `${outW}x${outH}|${hud.stage}|${hud.stageName}|${Math.round(stageProgClamped * 100)}|${enabledKey}`;
 
-  drawRoundedRect(ctx, pad, pad, cardW, cardH, 12 * s);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
-  ctx.lineWidth = Math.max(1, 1.5 * s);
-  ctx.stroke();
-
-  ctx.textBaseline = 'alphabetic';
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#4d6a99';
-  ctx.font = `700 ${Math.round(11 * s)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText('STAGE', pad + 12 * s, pad + 24 * s);
-
-  ctx.fillStyle = '#13284d';
-  ctx.font = `800 ${Math.round(19 * s)}px system-ui, -apple-system, sans-serif`;
-  ctx.fillText(String(hud.stage), pad + 56 * s, pad + 25 * s);
-
-  ctx.textAlign = 'right';
-  ctx.fillStyle = '#476391';
-  ctx.font = `600 ${Math.round(11 * s)}px system-ui, -apple-system, sans-serif`;
-  const maxNameLen = 14;
-  const stageName =
-    hud.stageName.length > maxNameLen
-      ? `${hud.stageName.slice(0, maxNameLen - 1)}…`
-      : hud.stageName;
-  ctx.fillText(stageName, pad + cardW - 12 * s, pad + 24 * s);
-
-  const barX = pad + 12 * s;
-  const barY = pad + cardH - 15 * s;
-  const barW = cardW - 24 * s;
-  const barH = Math.round(6 * s);
-  drawRoundedRect(ctx, barX, barY, barW, barH, barH * 0.5);
-  ctx.fillStyle = '#dce8fa';
-  ctx.fill();
-
-  const prog = Math.max(0.06, Math.min(1, hud.stageProgress / 100));
-  drawRoundedRect(ctx, barX, barY, barW * prog, barH, barH * 0.5);
-  ctx.fillStyle = '#2072ff';
-  ctx.fill();
-
-  // 2. Clustered command list underneath the Stage card
-  const rows = groupCommandRows(enabledKinds);
-  const chipH = Math.round(25 * s);
-  const chipPadX = Math.round(10 * s);
-  const chipGap = Math.round(6 * s);
-  const rowGap = Math.round(6 * s);
+  let maxRowW = cardW;
   let curY = pad + cardH + Math.round(10 * s);
 
-  ctx.font = `700 ${Math.round(11.5 * s)}px system-ui, -apple-system, sans-serif`;
-  ctx.textBaseline = 'middle';
+  if (typeof document !== 'undefined') {
+    if (!_staticCache || _staticCache.key !== staticKey) {
+      const chipH = Math.round(25 * s);
+      const chipPadX = Math.round(10 * s);
+      const chipGap = Math.round(6 * s);
+      const rowGap = Math.round(6 * s);
+      const rows = groupCommandRows(enabledKinds);
 
-  const rowWidths = rows.map((row) => {
-    const widths = row.map((kind) => Math.ceil(ctx.measureText(REDEEM_META[kind].command).width) + chipPadX * 2);
-    const total = widths.reduce((sum, w) => sum + w, 0) + chipGap * Math.max(0, row.length - 1);
-    return { widths, total };
-  });
-  const maxRowW = Math.max(cardW, ...rowWidths.map((r) => r.total));
+      // Size tiny offscreen buffer just large enough for top-left card + shadow + commands
+      const bufW = Math.min(outW, Math.max(Math.round(360 * s), pad * 2 + cardW + Math.round(120 * s)));
+      const bufH = Math.min(outH, pad + cardH + Math.round(24 * s) + rows.length * (chipH + rowGap) + Math.round(24 * s));
 
-  rows.forEach((row, rIdx) => {
-    const { widths, total } = rowWidths[rIdx];
-    let curX = pad + Math.round((maxRowW - total) * 0.5);
+      let off = _staticCache;
+      if (!off) {
+        const created = createOffscreen(bufW, bufH);
+        if (created) {
+          off = { key: '', canvas: created.canvas, ctx: created.ctx, maxRowW: cardW, commandsBottomY: curY };
+          _staticCache = off;
+        }
+      } else {
+        if (off.canvas.width !== bufW || off.canvas.height !== bufH) {
+          off.canvas.width = bufW;
+          off.canvas.height = bufH;
+        } else {
+          off.ctx.clearRect(0, 0, bufW, bufH);
+        }
+      }
 
-    row.forEach((kind, cIdx) => {
-      const meta = REDEEM_META[kind];
-      const w = widths[cIdx];
+      if (off) {
+        const oc = off.ctx;
+        oc.save();
+        oc.shadowColor = 'rgba(18, 52, 112, 0.18)';
+        oc.shadowBlur = 14 * s;
+        oc.shadowOffsetY = 4 * s;
+        drawRoundedRect(oc, pad, pad, cardW, cardH, 12 * s);
+        oc.fillStyle = 'rgba(255, 255, 255, 0.93)';
+        oc.fill();
+        oc.restore();
 
-      drawRoundedRect(ctx, curX, curY, w, chipH, Math.round(8 * s));
-      ctx.fillStyle = getCommandChipBackground(meta.accentColor);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
-      ctx.lineWidth = Math.max(1, s);
-      ctx.stroke();
+        drawRoundedRect(oc, pad, pad, cardW, cardH, 12 * s);
+        oc.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+        oc.lineWidth = Math.max(1, 1.5 * s);
+        oc.stroke();
 
-      ctx.fillStyle = '#ffffff';
-      ctx.textAlign = 'center';
-      ctx.fillText(meta.command, curX + w * 0.5, curY + chipH * 0.5 + 0.5 * s);
+        oc.textBaseline = 'alphabetic';
+        oc.textAlign = 'left';
+        oc.fillStyle = '#4d6a99';
+        oc.font = `700 ${Math.round(11 * s)}px system-ui, -apple-system, sans-serif`;
+        oc.fillText('STAGE', pad + 12 * s, pad + 24 * s);
 
-      curX += w + chipGap;
-    });
+        oc.fillStyle = '#13284d';
+        oc.font = `800 ${Math.round(19 * s)}px system-ui, -apple-system, sans-serif`;
+        oc.fillText(String(hud.stage), pad + 56 * s, pad + 25 * s);
 
-    curY += chipH + rowGap;
-  });
+        oc.textAlign = 'right';
+        oc.fillStyle = '#476391';
+        oc.font = `600 ${Math.round(11 * s)}px system-ui, -apple-system, sans-serif`;
+        const maxNameLen = 14;
+        const stageName =
+          hud.stageName.length > maxNameLen
+            ? `${hud.stageName.slice(0, maxNameLen - 1)}…`
+            : hud.stageName;
+        oc.fillText(stageName, pad + cardW - 12 * s, pad + 24 * s);
+
+        const barX = pad + 12 * s;
+        const barY = pad + cardH - 15 * s;
+        const barW = cardW - 24 * s;
+        const barH = Math.round(6 * s);
+        drawRoundedRect(oc, barX, barY, barW, barH, barH * 0.5);
+        oc.fillStyle = '#dce8fa';
+        oc.fill();
+
+        drawRoundedRect(oc, barX, barY, barW * stageProgClamped, barH, barH * 0.5);
+        oc.fillStyle = '#2072ff';
+        oc.fill();
+
+        let localY = pad + cardH + Math.round(10 * s);
+        oc.font = `700 ${Math.round(11.5 * s)}px system-ui, -apple-system, sans-serif`;
+        oc.textBaseline = 'middle';
+
+        const rowWidths = rows.map((row) => {
+          const widths = row.map(
+            (kind) => Math.ceil(oc.measureText(REDEEM_META[kind].command).width) + chipPadX * 2,
+          );
+          const total = widths.reduce((sum, w) => sum + w, 0) + chipGap * Math.max(0, row.length - 1);
+          return { widths, total };
+        });
+        const localMaxRowW = Math.max(cardW, ...rowWidths.map((r) => r.total));
+
+        rows.forEach((row, rIdx) => {
+          const { widths, total } = rowWidths[rIdx];
+          let curX = pad + Math.round((localMaxRowW - total) * 0.5);
+
+          row.forEach((kind, cIdx) => {
+            const meta = REDEEM_META[kind];
+            const w = widths[cIdx];
+
+            drawRoundedRect(oc, curX, localY, w, chipH, Math.round(8 * s));
+            oc.fillStyle = getCommandChipBackground(meta.accentColor);
+            oc.fill();
+            oc.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+            oc.lineWidth = Math.max(1, s);
+            oc.stroke();
+
+            oc.fillStyle = '#ffffff';
+            oc.textAlign = 'center';
+            oc.fillText(meta.command, curX + w * 0.5, localY + chipH * 0.5 + 0.5 * s);
+
+            curX += w + chipGap;
+          });
+
+          localY += chipH + rowGap;
+        });
+
+        off.key = staticKey;
+        off.maxRowW = localMaxRowW;
+        off.commandsBottomY = localY;
+      }
+    }
+
+    if (_staticCache) {
+      ctx.drawImage(_staticCache.canvas, 0, 0);
+      maxRowW = _staticCache.maxRowW;
+      curY = _staticCache.commandsBottomY;
+    }
+  }
 
   // 3. Active buff timers below commands (if any)
   const buffs: Array<{ label: string; secs: number; color: string }> = [];
@@ -280,100 +365,147 @@ export function drawStreamFrameOverlay(
     });
   }
 
-  // 3b. Top-Right Most Active user pill card (when at least one command has been typed)
+  // 3b. Top-Right Most Active user pill card (cached on tiny offscreen canvas)
   let activeCardBottom = pad;
-  if (hud.mostActiveUser) {
+  if (hud.mostActiveUser && typeof document !== 'undefined') {
     const activeName = hud.mostActiveUser.username.startsWith('@')
       ? hud.mostActiveUser.username
       : `@${hud.mostActiveUser.username}`;
-    const labelLine = 'Most Active:';
-    ctx.font = `700 ${Math.round(12 * s)}px system-ui, -apple-system, sans-serif`;
-    const nameW = ctx.measureText(activeName).width;
-    ctx.font = `600 ${Math.round(10 * s)}px system-ui, -apple-system, sans-serif`;
-    const labelW = ctx.measureText(labelLine).width + Math.round(14 * s);
+    const pillKey = `${outW}x${outH}|${activeName}`;
 
-    const avatarD = Math.round(34 * s);
-    const pillPad = Math.round(5 * s);
-    const pillH = avatarD + pillPad * 2;
-    const pillW = Math.min(
-      Math.max(Math.round(140 * s), Math.max(nameW, labelW) + avatarD + Math.round(30 * s)),
-      Math.round(210 * s),
-    );
-    const pillX = outW - pillW - pad;
-    const pillY = pad;
-    activeCardBottom = pillY + pillH;
+    if (!_activePillCache || _activePillCache.key !== pillKey) {
+      const labelLine = 'Most Active:';
+      ctx.font = `700 ${Math.round(12 * s)}px system-ui, -apple-system, sans-serif`;
+      const nameW = ctx.measureText(activeName).width;
+      ctx.font = `600 ${Math.round(10 * s)}px system-ui, -apple-system, sans-serif`;
+      const labelW = ctx.measureText(labelLine).width + Math.round(14 * s);
 
-    ctx.save();
-    ctx.shadowColor = 'rgba(12, 24, 48, 0.32)';
-    ctx.shadowBlur = 16 * s;
-    ctx.shadowOffsetY = 5 * s;
-    drawRoundedRect(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
-    ctx.fillStyle = 'rgba(24, 33, 48, 0.92)';
-    ctx.fill();
-    ctx.restore();
+      const avatarD = Math.round(34 * s);
+      const pillPad = Math.round(5 * s);
+      const pillH = avatarD + pillPad * 2;
+      const pillW = Math.min(
+        Math.max(Math.round(140 * s), Math.max(nameW, labelW) + avatarD + Math.round(30 * s)),
+        Math.round(210 * s),
+      );
+      const shadowPad = Math.ceil(22 * s);
+      const bufW = pillW + shadowPad * 2;
+      const bufH = pillH + shadowPad * 2;
 
-    drawRoundedRect(ctx, pillX, pillY, pillW, pillH, pillH * 0.5);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = Math.max(1, 1.1 * s);
-    ctx.stroke();
+      let off = _activePillCache;
+      if (!off) {
+        const created = createOffscreen(bufW, bufH);
+        if (created) {
+          off = {
+            key: '',
+            canvas: created.canvas,
+            ctx: created.ctx,
+            pillW,
+            pillH,
+            drawX: outW - pillW - pad - shadowPad,
+            drawY: pad - shadowPad,
+            activeCardBottom: pad + pillH,
+          };
+          _activePillCache = off;
+        }
+      } else {
+        if (off.canvas.width !== bufW || off.canvas.height !== bufH) {
+          off.canvas.width = bufW;
+          off.canvas.height = bufH;
+        } else {
+          off.ctx.clearRect(0, 0, bufW, bufH);
+        }
+      }
 
-    // Circular avatar badge
-    const avX = pillX + pillPad + avatarD * 0.5;
-    const avY = pillY + pillH * 0.5;
-    const avR = avatarD * 0.5;
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-    ctx.clip();
-    ctx.fillStyle = '#181f2c';
-    ctx.fillRect(avX - avR, avY - avR, avatarD, avatarD);
-    // Blocky character silhouette + shades
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath();
-    ctx.arc(avX, avY + avR * 0.95, avR * 0.72, Math.PI, 0);
-    ctx.fill();
-    ctx.fillStyle = '#e5c8b0';
-    drawRoundedRect(ctx, avX - avR * 0.44, avY - avR * 0.48, avR * 0.88, avR * 0.92, avR * 0.25);
-    ctx.fill();
-    ctx.fillStyle = '#1e2430';
-    drawRoundedRect(ctx, avX - avR * 0.48, avY - avR * 0.58, avR * 0.96, avR * 0.42, avR * 0.22);
-    ctx.fill();
-    ctx.fillStyle = '#1f1638';
-    ctx.fillRect(avX - avR * 0.4, avY - avR * 0.16, avR * 0.34, avR * 0.24);
-    ctx.fillRect(avX + avR * 0.06, avY - avR * 0.16, avR * 0.34, avR * 0.24);
-    ctx.restore();
+      if (off) {
+        const oc = off.ctx;
+        const pillX = shadowPad;
+        const pillY = shadowPad;
 
-    ctx.beginPath();
-    ctx.arc(avX, avY, avR, 0, Math.PI * 2);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.18)';
-    ctx.lineWidth = Math.max(1, s);
-    ctx.stroke();
+        oc.save();
+        oc.shadowColor = 'rgba(12, 24, 48, 0.32)';
+        oc.shadowBlur = 16 * s;
+        oc.shadowOffsetY = 5 * s;
+        drawRoundedRect(oc, pillX, pillY, pillW, pillH, pillH * 0.5);
+        oc.fillStyle = 'rgba(24, 33, 48, 0.92)';
+        oc.fill();
+        oc.restore();
 
-    // Flame dot + "Most Active:" label
-    const textX = pillX + pillPad + avatarD + Math.round(9 * s);
-    const fx = textX + Math.round(4.5 * s);
-    const fy = pillY + Math.round(15 * s);
-    ctx.beginPath();
-    ctx.arc(fx, fy, Math.round(4.2 * s), 0, Math.PI * 2);
-    ctx.fillStyle = '#ff6a13';
-    ctx.fill();
-    ctx.beginPath();
-    ctx.arc(fx, fy + Math.round(1 * s), Math.round(2.1 * s), 0, Math.PI * 2);
-    ctx.fillStyle = '#ffd34d';
-    ctx.fill();
+        drawRoundedRect(oc, pillX, pillY, pillW, pillH, pillH * 0.5);
+        oc.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+        oc.lineWidth = Math.max(1, 1.1 * s);
+        oc.stroke();
 
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
-    ctx.font = `600 ${Math.round(10 * s)}px system-ui, -apple-system, sans-serif`;
-    ctx.fillText(labelLine, textX + Math.round(13 * s), fy);
+        // Circular avatar badge
+        const avX = pillX + pillPad + avatarD * 0.5;
+        const avY = pillY + pillH * 0.5;
+        const avR = avatarD * 0.5;
+        oc.save();
+        oc.beginPath();
+        oc.arc(avX, avY, avR, 0, Math.PI * 2);
+        oc.clip();
+        oc.fillStyle = '#181f2c';
+        oc.fillRect(avX - avR, avY - avR, avatarD, avatarD);
+        // Blocky character silhouette + shades
+        oc.fillStyle = '#0f172a';
+        oc.beginPath();
+        oc.arc(avX, avY + avR * 0.95, avR * 0.72, Math.PI, 0);
+        oc.fill();
+        oc.fillStyle = '#e5c8b0';
+        drawRoundedRect(oc, avX - avR * 0.44, avY - avR * 0.48, avR * 0.88, avR * 0.92, avR * 0.25);
+        oc.fill();
+        oc.fillStyle = '#1e2430';
+        drawRoundedRect(oc, avX - avR * 0.48, avY - avR * 0.58, avR * 0.96, avR * 0.42, avR * 0.22);
+        oc.fill();
+        oc.fillStyle = '#1f1638';
+        oc.fillRect(avX - avR * 0.4, avY - avR * 0.16, avR * 0.34, avR * 0.24);
+        oc.fillRect(avX + avR * 0.06, avY - avR * 0.16, avR * 0.34, avR * 0.24);
+        oc.restore();
 
-    const maxChars = 16;
-    const clippedName =
-      activeName.length > maxChars ? `${activeName.slice(0, maxChars - 1)}…` : activeName;
-    ctx.fillStyle = '#ffffff';
-    ctx.font = `700 ${Math.round(12 * s)}px system-ui, -apple-system, sans-serif`;
-    ctx.fillText(clippedName, textX, pillY + Math.round(29.5 * s));
+        oc.beginPath();
+        oc.arc(avX, avY, avR, 0, Math.PI * 2);
+        oc.strokeStyle = 'rgba(255, 255, 255, 0.18)';
+        oc.lineWidth = Math.max(1, s);
+        oc.stroke();
+
+        // Flame dot + "Most Active:" label
+        const textX = pillX + pillPad + avatarD + Math.round(9 * s);
+        const fx = textX + Math.round(4.5 * s);
+        const fy = pillY + Math.round(15 * s);
+        oc.beginPath();
+        oc.arc(fx, fy, Math.round(4.2 * s), 0, Math.PI * 2);
+        oc.fillStyle = '#ff6a13';
+        oc.fill();
+        oc.beginPath();
+        oc.arc(fx, fy + Math.round(1 * s), Math.round(2.1 * s), 0, Math.PI * 2);
+        oc.fillStyle = '#ffd34d';
+        oc.fill();
+
+        oc.textAlign = 'left';
+        oc.textBaseline = 'middle';
+        oc.fillStyle = 'rgba(255, 255, 255, 0.8)';
+        oc.font = `600 ${Math.round(10 * s)}px system-ui, -apple-system, sans-serif`;
+        oc.fillText(labelLine, textX + Math.round(13 * s), fy);
+
+        const maxChars = 16;
+        const clippedName =
+          activeName.length > maxChars ? `${activeName.slice(0, maxChars - 1)}…` : activeName;
+        oc.fillStyle = '#ffffff';
+        oc.font = `700 ${Math.round(12 * s)}px system-ui, -apple-system, sans-serif`;
+        oc.fillText(clippedName, textX, pillY + Math.round(29.5 * s));
+
+        off.key = pillKey;
+        off.pillW = pillW;
+        off.pillH = pillH;
+        off.drawX = outW - pillW - pad - shadowPad;
+        off.drawY = pad - shadowPad;
+        off.activeCardBottom = pad + pillH;
+      }
+    }
+
+    if (_activePillCache) {
+      ctx.drawImage(_activePillCache.canvas, _activePillCache.drawX, _activePillCache.drawY);
+      activeCardBottom = _activePillCache.activeCardBottom;
+    }
   }
 
   // 4. Checkpoint toast (positioned cleanly beside Stage/Commands and below Most Active on portrait)

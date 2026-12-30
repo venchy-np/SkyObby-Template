@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { HudSnapshot, RedeemKind } from '../game/types';
 import { MostActiveCard } from './MostActiveCard';
 import { StreamCommandsList } from './StreamCommandsList';
@@ -8,7 +9,7 @@ interface GameHudProps {
   enabledCommands?: RedeemKind[];
 }
 
-export function GameHud({
+export const GameHud = memo(function GameHud({
   hud,
   showCommandsList = true,
   enabledCommands,
@@ -112,4 +113,4 @@ export function GameHud({
       )}
     </div>
   );
-}
+});

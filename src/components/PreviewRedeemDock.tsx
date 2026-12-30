@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Pause, Radio, RotateCcw, Volume2, VolumeX } from 'lucide-react';
 import { ALL_REDEEM_KINDS, REDEEM_META } from '../game/redeems';
 import { RedeemKind } from '../game/types';
@@ -18,7 +18,7 @@ interface PreviewRedeemDockProps {
  * Preview-only testing bar rendered exclusively in AI Studio web preview.
  * Never appears in stream output (?mode=output) or FFmpeg-piped video frames.
  */
-export function PreviewRedeemDock({
+export const PreviewRedeemDock = memo(function PreviewRedeemDock({
   exclusiveLocked,
   lockRemaining,
   muted,
@@ -204,4 +204,4 @@ export function PreviewRedeemDock({
       </div>
     </div>
   );
-}
+});

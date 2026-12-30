@@ -41,10 +41,36 @@ export class SoundEngine {
   private bgmAudio: HTMLAudioElement | null = null;
 
   private muted = false;
+  private volumePercent = 80;
+  private customBgmUrl: string | null = null;
   private musicMode: GamePhase = 'title';
 
   isMuted(): boolean {
     return this.muted;
+  }
+
+  getVolume(): number {
+    return this.volumePercent;
+  }
+
+  setVolume(percent: number): void {
+    const clamped = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 80));
+    this.volumePercent = clamped;
+    this.syncMasterGain();
+    this.syncBgmAudio();
+  }
+
+  setCustomBgmUrl(url: string | null): void {
+    const next = url && url.trim() ? url.trim() : null;
+    if (this.customBgmUrl === next) return;
+    this.customBgmUrl = next;
+    if (this.bgmAudio) {
+      const targetSrc = resolveAssetUrl(this.customBgmUrl || BGM_URL);
+      this.bgmAudio.pause();
+      this.bgmAudio.src = targetSrc;
+      this.bgmAudio.load();
+      this.syncBgmAudio();
+    }
   }
 
   setMuted(m: boolean): void {
@@ -95,19 +121,23 @@ export class SoundEngine {
 
   private ensureBgmAudio(): void {
     if (this.bgmAudio || typeof Audio === 'undefined') return;
-    const audio = new Audio(resolveAssetUrl(BGM_URL));
+    const audio = new Audio(resolveAssetUrl(this.customBgmUrl || BGM_URL));
     audio.loop = true;
     audio.preload = 'auto';
-    audio.volume = BGM_VOLUME_BY_PHASE[this.musicMode];
+    audio.volume = this.muted ? 0 : BGM_VOLUME_BY_PHASE[this.musicMode] * (this.volumePercent / 100);
     audio.muted = this.muted;
     this.bgmAudio = audio;
   }
 
   private syncBgmAudio(): void {
     if (!this.bgmAudio) return;
+    const effectiveVol = Math.max(
+      0,
+      Math.min(1, BGM_VOLUME_BY_PHASE[this.musicMode] * (this.volumePercent / 100)),
+    );
     this.bgmAudio.muted = this.muted;
-    this.bgmAudio.volume = this.muted ? 0 : BGM_VOLUME_BY_PHASE[this.musicMode];
-    if (!this.muted && this.bgmAudio.paused) {
+    this.bgmAudio.volume = this.muted ? 0 : effectiveVol;
+    if (!this.muted && this.volumePercent > 0 && this.bgmAudio.paused) {
       this.bgmAudio.play().catch(() => {});
     }
   }
@@ -171,8 +201,9 @@ export class SoundEngine {
   private syncMasterGain(): void {
     if (!this.ctx || !this.masterGain) return;
     const now = this.ctx.currentTime;
+    const target = this.muted ? 0 : this.volumePercent / 100;
     this.masterGain.gain.cancelScheduledValues(now);
-    this.masterGain.gain.setTargetAtTime(this.muted ? 0 : 1.0, now, 0.025);
+    this.masterGain.gain.setTargetAtTime(target, now, 0.025);
   }
 
   // ---------------------------------------------------------------------------

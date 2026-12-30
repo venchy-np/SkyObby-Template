@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { REDEEM_META } from '../game/redeems';
 import { RedeemKind, RedeemToast } from '../game/types';
 
@@ -198,7 +199,7 @@ function RedeemIcon({ kind }: { kind: RedeemKind }) {
   );
 }
 
-export function RedeemSplash({ toast }: RedeemSplashProps) {
+export const RedeemSplash = memo(function RedeemSplash({ toast }: RedeemSplashProps) {
   if (!toast) return null;
   const meta = REDEEM_META[toast.kind];
   const formattedUser = toast.username.startsWith('@')
@@ -252,4 +253,4 @@ export function RedeemSplash({ toast }: RedeemSplashProps) {
       </div>
     </div>
   );
-}
+});

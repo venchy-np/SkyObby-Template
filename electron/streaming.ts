@@ -46,6 +46,9 @@ export interface StreamConfig {
   cpuPreset?: 'ultrafast' | 'superfast' | 'veryfast';
   captureSource?: 'gamewindow' | 'testsrc' | 'desktop';
   gameVolume: number;
+  audioEnabled?: boolean;
+  customBgmPath?: string;
+  customBgmName?: string;
   eventCooldownSeconds?: number;
   tntEnabled?: boolean;
   meteorEnabled?: boolean;
@@ -77,6 +80,9 @@ export const DEFAULT_STREAM_CONFIG: StreamConfig = {
   cpuPreset: 'ultrafast',
   captureSource: 'gamewindow',
   gameVolume: 80,
+  audioEnabled: true,
+  customBgmPath: '',
+  customBgmName: '',
   eventCooldownSeconds: 3,
   tntEnabled: true,
   meteorEnabled: true,
@@ -187,6 +193,34 @@ export async function resolveRtmpTargetWithDns(
   }
 }
 
+export function resolveBgmFilePath(
+  config: Pick<StreamConfig, 'customBgmPath'>,
+  resourcesPath?: string,
+  appRootDir?: string,
+): string | null {
+  const custom = config.customBgmPath?.trim();
+  if (custom && fs.existsSync(custom)) {
+    return custom;
+  }
+  const candidates: string[] = [];
+  if (resourcesPath) {
+    candidates.push(path.join(resourcesPath, 'audio', 'bgm.mp3'));
+  }
+  if (appRootDir) {
+    candidates.push(
+      path.join(appRootDir, 'electron', 'resources', 'audio', 'bgm.mp3'),
+      path.join(appRootDir, 'dist', 'assets', 'aistudio', 'Mood_Boosting_Music_194a27ca.mp3'),
+      path.join(appRootDir, 'public', 'assets', 'aistudio', 'Mood_Boosting_Music_194a27ca.mp3'),
+    );
+  }
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 function getConfigFilePath(): string {
   const userData = electronApp ? electronApp.getPath('userData') : process.cwd();
   return path.join(userData, 'sky_obby_stream_config.json');
@@ -221,6 +255,7 @@ export function buildFfmpegStreamArgs(
   rtmpTarget: string,
   ffmpegMajorVersion = 6,
   rtmpTcUrl?: string,
+  audioFilePath?: string | null,
 ): string[] {
   const { width, height } = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
   const fps = Math.max(15, Math.min(60, Number(config.fps) || 30));
@@ -229,6 +264,9 @@ export function buildFfmpegStreamArgs(
   const preset = config.cpuPreset || 'ultrafast';
   const usePipe = config.captureSource !== 'testsrc';
   const cfrFlags = ffmpegMajorVersion >= 6 ? ['-fps_mode', 'cfr'] : ['-vsync', 'cfr'];
+  const soundEnabled = config.audioEnabled !== false;
+  const clampedVolume = Math.max(0, Math.min(100, Number(config.gameVolume ?? 80)));
+  const useBgmAudio = soundEnabled && clampedVolume > 0 && Boolean(audioFilePath);
 
   const videoInputArgs = usePipe
     ? [
@@ -261,6 +299,30 @@ export function buildFfmpegStreamArgs(
         `testsrc=size=${width}x${height}:rate=${fps}`,
       ];
 
+  const audioInputArgs = useBgmAudio
+    ? [
+        '-re',
+        '-stream_loop',
+        '-1',
+        '-thread_queue_size',
+        '64',
+        '-i',
+        audioFilePath!,
+      ]
+    : [
+        '-re',
+        '-thread_queue_size',
+        '64',
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=channel_layout=stereo:sample_rate=44100',
+      ];
+
+  const audioFilterArgs = useBgmAudio
+    ? ['-af', `aresample=async=1,volume=${(clampedVolume / 100).toFixed(2)}`]
+    : [];
+
   const rtmpOptions = rtmpTcUrl ? ['-rtmp_tcurl', rtmpTcUrl] : [];
 
   return [
@@ -269,19 +331,14 @@ export function buildFfmpegStreamArgs(
     '-loglevel',
     'warning',
     ...videoInputArgs,
-    '-re',
-    '-thread_queue_size',
-    '64',
-    '-f',
-    'lavfi',
-    '-i',
-    'anullsrc=channel_layout=stereo:sample_rate=44100',
+    ...audioInputArgs,
     '-map',
     '0:v:0',
     '-map',
     '1:a:0',
     '-vf',
     usePipe ? `setpts=PTS-STARTPTS,scale=${width}:${height},format=yuv420p` : `scale=${width}:${height},format=yuv420p`,
+    ...audioFilterArgs,
     ...cfrFlags,
     '-r',
     String(fps),
@@ -311,6 +368,8 @@ export function buildFfmpegStreamArgs(
     `${audioBitrate}k`,
     '-ar',
     '44100',
+    '-ac',
+    '2',
     '-flush_packets',
     '1',
     ...rtmpOptions,
@@ -446,11 +505,16 @@ export async function startYouTubeLivestream(
     ? await resolveRtmpTargetWithDns(config.youtubeRtmpUrl, config.youtubeStreamKey)
     : { targetUrl: buildRtmpTarget(config.youtubeRtmpUrl, config.youtubeStreamKey) };
 
+  const bgmFilePath = resolveBgmFilePath(config, resourcesPath, appRootDir);
+  const soundEnabled = config.audioEnabled !== false;
+  const volPercent = Math.max(0, Math.min(100, Number(config.gameVolume ?? 80)));
+
   const args = buildFfmpegStreamArgs(
     config,
     rtmpResolved.targetUrl,
     majorVersion,
     rtmpResolved.rtmpTcUrl,
+    bgmFilePath,
   );
   const usePipe = config.captureSource !== 'testsrc';
   const dims = getOutputDimensions(config.resolution, config.aspectRatio || '16:9');
@@ -469,19 +533,24 @@ export async function startYouTubeLivestream(
 
     activeStreamProcess = child;
 
+    const audioSummary =
+      soundEnabled && volPercent > 0 && bgmFilePath
+        ? `BGM ${path.basename(bgmFilePath)} (${volPercent}%)`
+        : 'Muted (silent track)';
+
     if (rtmpResolved.resolvedIp && rtmpResolved.originalHost) {
       emitStatus({
         active: true,
         level: 'log',
         pid: child.pid,
-        message: `Using ${binSource} FFmpeg (${versionLabel}) · DNS ${rtmpResolved.originalHost} -> ${rtmpResolved.resolvedIp}`,
+        message: `Using ${binSource} FFmpeg (${versionLabel}) · DNS ${rtmpResolved.originalHost} -> ${rtmpResolved.resolvedIp} · Audio: ${audioSummary}`,
       });
     } else {
       emitStatus({
         active: true,
         level: 'log',
         pid: child.pid,
-        message: `Using ${binSource} FFmpeg (${versionLabel}): ${ffmpegBin}`,
+        message: `Using ${binSource} FFmpeg (${versionLabel}): ${ffmpegBin} · Audio: ${audioSummary}`,
       });
     }
 

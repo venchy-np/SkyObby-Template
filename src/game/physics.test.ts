@@ -8,6 +8,7 @@ import {
   createInitialPlayerState,
   evaluateArcY,
   evaluatePlatformPose,
+  evaluatePlatformPoseInto,
   selectJumpTargetSeq,
   shouldAutoJump,
   stepPlayerPhysics,
@@ -374,4 +375,18 @@ test('STAGE_THEMES has 30+ unique names and shuffled deck prevents repeats', () 
   streamCourseWindow(course, 0, 0, 260, 4);
   const generated = course.stageNames.slice(1, 31);
   assert.equal(new Set(generated).size, generated.length, 'First 30 generated stages should not repeat names');
+});
+
+test('evaluatePlatformPoseInto matches evaluatePlatformPose identically for moving and blinking tiles', () => {
+  const course = buildCourse(5151);
+  const out = { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, solid: true, warning: false, opacity: 1 };
+  for (let i = 0; i < course.platforms.length; i++) {
+    const plat = course.platforms[i];
+    for (const t of [0.25, 1.37, 2.84]) {
+      const alloc = evaluatePlatformPose(plat, t, t - 0.016);
+      const reused = evaluatePlatformPoseInto(plat, t, out, t - 0.016);
+      assert.equal(reused, out);
+      assert.deepEqual(reused, alloc);
+    }
+  }
 });

@@ -24,9 +24,25 @@ export interface PlatformPose {
   opacity: number;
 }
 
-export function evaluatePlatformPose(
+const _poseScratch: PlatformPose = {
+  x: 0,
+  y: 0,
+  z: 0,
+  dx: 0,
+  dy: 0,
+  dz: 0,
+  solid: true,
+  warning: false,
+  opacity: 1,
+};
+
+/**
+ * Zero-allocation platform pose evaluator for hot loops and render ticks.
+ */
+export function evaluatePlatformPoseInto(
   p: PlatformDef,
   time: number,
+  out: PlatformPose,
   prevTime?: number,
 ): PlatformPose {
   let x = p.position.x;
@@ -80,7 +96,29 @@ export function evaluatePlatformPose(
     }
   }
 
-  return { x, y, z, dx, dy, dz, solid, warning, opacity };
+  out.x = x;
+  out.y = y;
+  out.z = z;
+  out.dx = dx;
+  out.dy = dy;
+  out.dz = dz;
+  out.solid = solid;
+  out.warning = warning;
+  out.opacity = opacity;
+  return out;
+}
+
+export function evaluatePlatformPose(
+  p: PlatformDef,
+  time: number,
+  prevTime?: number,
+): PlatformPose {
+  return evaluatePlatformPoseInto(
+    p,
+    time,
+    { x: 0, y: 0, z: 0, dx: 0, dy: 0, dz: 0, solid: true, warning: false, opacity: 1 },
+    prevTime,
+  );
 }
 
 export function computeLookYaw(
@@ -187,7 +225,8 @@ export function computeCameraAim(
 }
 
 function findNextCheckpointSeq(course: CourseDef, fromSeq: number): number {
-  for (let i = 0; i < course.platforms.length; i++) {
+  const startIdx = Math.max(0, fromSeq - course.startSeqIndex);
+  for (let i = startIdx; i < course.platforms.length; i++) {
     const p = course.platforms[i];
     if (p.seqIndex > fromSeq && p.kind === 'checkpoint') {
       return p.seqIndex;
@@ -478,7 +517,7 @@ export function shouldAutoJump(
     skipCount,
   );
 
-  const landingPose = evaluatePlatformPose(nextPlat, time + estDuration);
+  const landingPose = evaluatePlatformPoseInto(nextPlat, time + estDuration, _poseScratch);
   if (!landingPose.solid) return false;
 
   if (nextPlat.kind === 'moving' && nextPlat.moving) {
@@ -503,7 +542,7 @@ function buildNextJumpArc(
   if (!targetPlat) return null;
 
   const skipCount = Math.max(0, targetSeq - state.currentPlatformIndex - 1);
-  const pose = evaluatePlatformPose(targetPlat, time);
+  const pose = evaluatePlatformPoseInto(targetPlat, time, _poseScratch);
 
   // If targeting a vertical Sky Ladder, hop neatly onto its bottom rung!
   let targetX: number;
@@ -793,7 +832,11 @@ export function stepPlayerPhysics(
           fly.landingTargetY = chosen.ladder.topY;
           fly.landingTargetZ = chosen.ladder.exitZ;
         } else {
-          const landPose = evaluatePlatformPose(chosen, time + Math.max(0.05, fly.duration - fly.elapsed));
+          const landPose = evaluatePlatformPoseInto(
+            chosen,
+            time + Math.max(0.05, fly.duration - fly.elapsed),
+            _poseScratch,
+          );
           fly.landingTargetX = chosen.moving?.axis === 'x' ? chosen.position.x : landPose.x;
           fly.landingTargetY = landPose.y + chosen.size.y * 0.5;
           fly.landingTargetZ = chosen.moving?.axis === 'z' ? chosen.position.z : landPose.z;
@@ -940,7 +983,7 @@ export function stepPlayerPhysics(
   if (state.grounded && state.groundPlatformId) {
     const groundPlat = getPlatformBySeq(course, state.currentPlatformIndex);
     if (groundPlat) {
-      const pose = evaluatePlatformPose(groundPlat, time, prevTime);
+      const pose = evaluatePlatformPoseInto(groundPlat, time, _poseScratch, prevTime);
       if (pose.solid) {
         state.x += pose.dx;
         state.y += pose.dy;
@@ -956,7 +999,7 @@ export function stepPlayerPhysics(
   // Smoothly face toward next obby platform while grounded
   const nextPlat = getPlatformBySeq(course, state.currentPlatformIndex + 1);
   if (nextPlat && state.grounded) {
-    const nextPose = evaluatePlatformPose(nextPlat, time);
+    const nextPose = evaluatePlatformPoseInto(nextPlat, time, _poseScratch);
     const targetYaw = computeLookYaw(state.x, state.z, nextPose.x, nextPose.z, state.yaw);
     const diff = shortestAngleDelta(state.yaw, targetYaw);
     state.yaw += diff * (1 - Math.exp(-PHYSICS.TURN_RATE * dt));
@@ -1053,7 +1096,7 @@ export function stepPlayerPhysics(
           return events;
         }
 
-        const targetPose = evaluatePlatformPose(targetPlat, time);
+        const targetPose = evaluatePlatformPoseInto(targetPlat, time, _poseScratch);
         const halfX = targetPlat.size.x * 0.5 + PHYSICS.PLAYER_HALF_W * 0.45;
         const halfZ = targetPlat.size.z * 0.5 + PHYSICS.PLAYER_HALF_D * 0.45;
         const onPlatXZ =

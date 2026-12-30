@@ -11,6 +11,7 @@ import {
   FolderArchive,
   KeyRound,
   MessageSquare,
+  Music,
   Play,
   Radio,
   RotateCcw,
@@ -21,6 +22,8 @@ import {
   Terminal,
   Upload,
   UserCheck,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type { StreamAspectRatio, StreamConfig, StreamResolution } from '../types/desktop';
@@ -35,6 +38,7 @@ import {
   signOutGoogle,
 } from '../services/youtube';
 import { HudSnapshot, RedeemKind } from '../game/types';
+import { BGM_URL, resolveAssetUrl } from '../game/audio';
 import { ALL_REDEEM_KINDS, REDEEM_META } from '../game/redeems';
 
 const LOCAL_STORAGE_CONFIG_KEY = 'sky_obby_stream_config_local_v2';
@@ -58,6 +62,9 @@ export const DEFAULT_STREAM_STUDIO_CONFIG: StreamConfig = {
   cpuPreset: 'ultrafast',
   captureSource: 'gamewindow',
   gameVolume: 80,
+  audioEnabled: true,
+  customBgmPath: '',
+  customBgmName: '',
   eventCooldownSeconds: 3,
   tntEnabled: true,
   meteorEnabled: true,
@@ -169,6 +176,10 @@ export function StreamStudioDashboard({
   const [chatStatusText, setChatStatusText] = useState('Not connected');
   const [chatLogs, setChatLogs] = useState<ChatLogEntry[]>([]);
   const [testUsername, setTestUsername] = useState('SkyRunnerYT');
+  const [bgmPreviewing, setBgmPreviewing] = useState(false);
+  const [webPreviewBgmUrl, setWebPreviewBgmUrl] = useState<string | null>(null);
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
+  const webPreviewUrlRef = useRef<string | null>(null);
 
   const [consoleLogs, setConsoleLogs] = useState<string[]>([
     '[Ready] Config saves locally on your device. Headless mode runs the game offscreen while live.',
@@ -263,8 +274,25 @@ export function StreamStudioDashboard({
     return () => {
       unsubscribeStatus?.();
       pollerRef.current?.stop();
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause();
+        previewAudioRef.current = null;
+      }
+      if (webPreviewUrlRef.current) {
+        URL.revokeObjectURL(webPreviewUrlRef.current);
+        webPreviewUrlRef.current = null;
+      }
     };
   }, []);
+
+  useEffect(() => {
+    const audio = previewAudioRef.current;
+    if (!audio) return;
+    const enabled = config.audioEnabled !== false;
+    const vol = Math.max(0, Math.min(1, Number(config.gameVolume ?? 80) / 100));
+    audio.muted = !enabled;
+    audio.volume = enabled ? vol : 0;
+  }, [config.audioEnabled, config.gameVolume]);
 
   useEffect(() => {
     if (!streamActive) {
@@ -288,6 +316,108 @@ export function StreamStudioDashboard({
       setRedirectCopied(true);
       window.setTimeout(() => setRedirectCopied(false), 1800);
     } catch {}
+  };
+
+  const stopBgmPreview = () => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      previewAudioRef.current.currentTime = 0;
+    }
+    setBgmPreviewing(false);
+  };
+
+  const handleToggleBgmPreview = () => {
+    if (bgmPreviewing) {
+      stopBgmPreview();
+      return;
+    }
+    const desktopFileSrc =
+      isDesktop && config.customBgmPath?.trim()
+        ? `file://${encodeURI(config.customBgmPath.trim())}`
+        : null;
+    const src = webPreviewBgmUrl || desktopFileSrc || resolveAssetUrl(BGM_URL);
+    if (!previewAudioRef.current) {
+      previewAudioRef.current = new Audio();
+      previewAudioRef.current.loop = true;
+    }
+    const audio = previewAudioRef.current;
+    if (audio.src !== src) {
+      audio.src = src;
+    }
+    const enabled = config.audioEnabled !== false;
+    const vol = Math.max(0, Math.min(1, Number(config.gameVolume ?? 80) / 100));
+    audio.muted = !enabled;
+    audio.volume = enabled ? vol : 0;
+    audio
+      .play()
+      .then(() => setBgmPreviewing(true))
+      .catch(() => {
+        setStatusKind('info');
+        setStatusMessage('Audio preview blocked by browser or unsupported local file codec.');
+      });
+  };
+
+  const handleSelectBgmNative = async () => {
+    if (!window.desktopAPI?.selectBgmFile) return;
+    const res = await window.desktopAPI.selectBgmFile();
+    if (res.ok && res.path) {
+      stopBgmPreview();
+      persistLocal({
+        ...config,
+        customBgmPath: res.path,
+        customBgmName: res.name || res.path.split(/[\\/]/).pop() || 'custom.mp3',
+        audioEnabled: true,
+      });
+      setStatusKind('success');
+      setStatusMessage(
+        streamActive
+          ? `BGM changed to ${res.name}. Restart stream to send the new track.`
+          : `BGM changed to ${res.name}.`,
+      );
+      addLog(`BGM set to: ${res.name}`);
+    }
+  };
+
+  const handleSelectBgmWeb = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    stopBgmPreview();
+    if (webPreviewUrlRef.current) {
+      URL.revokeObjectURL(webPreviewUrlRef.current);
+    }
+    const objectUrl = URL.createObjectURL(file);
+    webPreviewUrlRef.current = objectUrl;
+    setWebPreviewBgmUrl(objectUrl);
+    persistLocal({
+      ...config,
+      customBgmName: file.name,
+      audioEnabled: true,
+    });
+    setStatusKind('success');
+    setStatusMessage(`Selected ${file.name} for preview. On the desktop .AppImage, pick your .mp3 file to stream it to YouTube.`);
+    addLog(`Preview BGM selected: ${file.name}`);
+    e.target.value = '';
+  };
+
+  const handleResetBgmDefault = () => {
+    stopBgmPreview();
+    if (webPreviewUrlRef.current) {
+      URL.revokeObjectURL(webPreviewUrlRef.current);
+      webPreviewUrlRef.current = null;
+    }
+    setWebPreviewBgmUrl(null);
+    persistLocal({
+      ...config,
+      customBgmPath: '',
+      customBgmName: '',
+    });
+    setStatusKind('info');
+    setStatusMessage(
+      streamActive
+        ? 'Reset to default BGM. Restart stream to apply live.'
+        : 'Reset to default background music.',
+    );
+    addLog('BGM reset to default track.');
   };
 
   const handleDesktopOAuthAuthorize = async () => {
@@ -939,7 +1069,144 @@ export function StreamStudioDashboard({
                 </div>
               </section>
 
-              {/* Card 3: Collapsible Advanced Settings */}
+              {/* Card 3: Sound & Background Music */}
+              <section className="rounded-2xl border border-slate-800/90 bg-slate-900/75 p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="font-display text-sm font-bold text-white flex items-center gap-2">
+                      {config.audioEnabled !== false && (config.gameVolume ?? 80) > 0 ? (
+                        <Volume2 className="h-4 w-4 text-emerald-400" />
+                      ) : (
+                        <VolumeX className="h-4 w-4 text-slate-400" />
+                      )}
+                      Sound &amp; Background Music
+                    </h2>
+                    <p className="text-[11px] text-slate-400">
+                      Looped MP3 audio encoded directly into your YouTube stream.
+                      {streamActive ? ' Restart stream to apply changes live.' : ''}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    aria-pressed={config.audioEnabled !== false}
+                    onClick={() =>
+                      persistLocal({
+                        ...config,
+                        audioEnabled: config.audioEnabled === false,
+                      })
+                    }
+                    className={`flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition-colors ${
+                      config.audioEnabled !== false
+                        ? 'border-emerald-700/70 bg-emerald-950/60 text-emerald-300 hover:bg-emerald-900/60'
+                        : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {config.audioEnabled !== false ? (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5" />
+                        <span>Sound On</span>
+                      </>
+                    ) : (
+                      <>
+                        <VolumeX className="h-3.5 w-3.5" />
+                        <span>Muted</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {/* Volume Slider */}
+                <div className={`space-y-1.5 transition-opacity ${config.audioEnabled === false ? 'opacity-50' : ''}`}>
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="cfg-volume-slider" className="text-xs font-semibold text-slate-200">
+                      Stream Volume
+                    </label>
+                    <span className="rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-300 tabular-nums">
+                      {config.audioEnabled === false ? '0%' : `${config.gameVolume ?? 80}%`}
+                    </span>
+                  </div>
+                  <input
+                    id="cfg-volume-slider"
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={config.gameVolume ?? 80}
+                    disabled={config.audioEnabled === false}
+                    onChange={(e) => persistLocal({ ...config, gameVolume: Number(e.target.value) })}
+                    className="h-2 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-blue-500 disabled:cursor-not-allowed"
+                  />
+                </div>
+
+                {/* BGM (.mp3) Changer */}
+                <div className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-600/20 text-sky-400">
+                      <Music className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-slate-400">Background Music (.mp3)</p>
+                      <p className="truncate font-mono text-xs text-white">
+                        {config.customBgmName?.trim()
+                          ? config.customBgmName
+                          : 'Default: Mood_Boosting_Music.mp3'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleToggleBgmPreview}
+                      className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                        bgmPreviewing
+                          ? 'border-rose-700/70 bg-rose-950/60 text-rose-300 hover:bg-rose-900/60'
+                          : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {bgmPreviewing ? <Square className="h-3 w-3 fill-current" /> : <Play className="h-3 w-3 fill-current" />}
+                      {bgmPreviewing ? 'Stop' : 'Preview'}
+                    </button>
+
+                    {isDesktop ? (
+                      <button
+                        type="button"
+                        onClick={handleSelectBgmNative}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-500"
+                      >
+                        <Upload className="h-3 w-3" />
+                        Choose .mp3
+                      </button>
+                    ) : (
+                      <label className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-blue-500">
+                        <Upload className="h-3 w-3" />
+                        <span>Choose .mp3</span>
+                        <input
+                          type="file"
+                          accept=".mp3,audio/mpeg,audio/*"
+                          onChange={handleSelectBgmWeb}
+                          className="hidden"
+                        />
+                      </label>
+                    )}
+
+                    {(config.customBgmName?.trim() || config.customBgmPath?.trim()) && (
+                      <button
+                        type="button"
+                        onClick={handleResetBgmDefault}
+                        className="flex cursor-pointer items-center gap-1 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-white"
+                        title="Restore default background music"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Default
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </section>
+
+              {/* Card 4: Collapsible Advanced Settings */}
               <section className="overflow-hidden rounded-2xl border border-slate-800/90 bg-slate-900/60">
                 <button
                   type="button"

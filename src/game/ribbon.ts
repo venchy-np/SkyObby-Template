@@ -44,7 +44,9 @@ export class RibbonTrail {
   private readonly sides: Float32Array;
   private readonly posAttr: THREE.BufferAttribute;
   private readonly alphaAttr: THREE.BufferAttribute;
-  private readonly samples: RibbonSample[] = [];
+  private readonly samplePool: RibbonSample[];
+  private headIdx = 0;
+  private sampleCount = 0;
 
   private readonly _dir = new THREE.Vector3();
   private readonly _toCam = new THREE.Vector3();
@@ -56,7 +58,9 @@ export class RibbonTrail {
     this.alphas = new Float32Array(vertCount);
     this.sides = new Float32Array(vertCount);
 
+    this.samplePool = new Array<RibbonSample>(MAX_RIBBON_POINTS);
     for (let i = 0; i < MAX_RIBBON_POINTS; i++) {
+      this.samplePool[i] = { x: 0, y: 0, z: 0, age: 0 };
       this.sides[i * 2] = -1;
       this.sides[i * 2 + 1] = 1;
     }
@@ -127,41 +131,67 @@ export class RibbonTrail {
   }
 
   reset(): void {
-    this.samples.length = 0;
+    this.headIdx = 0;
+    this.sampleCount = 0;
     this.geometry.setDrawRange(0, 0);
     this.mesh.visible = false;
+  }
+
+  private sampleAt(logicalIdx: number): RibbonSample {
+    const idx = (this.headIdx + logicalIdx) % MAX_RIBBON_POINTS;
+    return this.samplePool[idx];
+  }
+
+  private pushHead(x: number, y: number, z: number): void {
+    this.headIdx = (this.headIdx - 1 + MAX_RIBBON_POINTS) % MAX_RIBBON_POINTS;
+    const slot = this.samplePool[this.headIdx];
+    slot.x = x;
+    slot.y = y;
+    slot.z = z;
+    slot.age = 0;
+    if (this.sampleCount < MAX_RIBBON_POINTS) {
+      this.sampleCount += 1;
+    }
   }
 
   update(input: RibbonUpdateInput): void {
     const { x, y, z, emitting, maxAge, dt, cameraPos } = input;
 
-    // 1. Age existing points and remove expired tail samples
-    for (let i = 0; i < this.samples.length; i++) {
-      this.samples[i].age += dt;
+    // 1. Age existing points and drop expired tail samples in O(1)
+    for (let i = 0; i < this.sampleCount; i++) {
+      this.sampleAt(i).age += dt;
     }
-    while (
-      this.samples.length > 0 &&
-      this.samples[this.samples.length - 1].age >= maxAge
-    ) {
-      this.samples.pop();
+    while (this.sampleCount > 0 && this.sampleAt(this.sampleCount - 1).age >= maxAge) {
+      this.sampleCount -= 1;
     }
 
     // 2. Append or snap head sample while airborne/moving
     if (emitting) {
-      if (this.samples.length === 0) {
-        this.samples.unshift({ x, y, z, age: 0 });
+      if (this.sampleCount === 0) {
+        this.headIdx = 0;
+        this.sampleCount = 1;
+        const slot = this.samplePool[0];
+        slot.x = x;
+        slot.y = y;
+        slot.z = z;
+        slot.age = 0;
       } else {
-        const head = this.samples[0];
-        const dist = Math.hypot(x - head.x, y - head.y, z - head.z);
-        if (dist > 6.5) {
+        const head = this.samplePool[this.headIdx];
+        const dx = x - head.x;
+        const dy = y - head.y;
+        const dz = z - head.z;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq > 6.5 * 6.5) {
           // Teleport/respawn guard: start fresh ribbon instead of stretching across map
-          this.samples.length = 0;
-          this.samples.unshift({ x, y, z, age: 0 });
-        } else if (dist >= 0.14) {
-          this.samples.unshift({ x, y, z, age: 0 });
-          if (this.samples.length > MAX_RIBBON_POINTS) {
-            this.samples.pop();
-          }
+          this.headIdx = 0;
+          this.sampleCount = 1;
+          const slot = this.samplePool[0];
+          slot.x = x;
+          slot.y = y;
+          slot.z = z;
+          slot.age = 0;
+        } else if (distSq >= 0.14 * 0.14) {
+          this.pushHead(x, y, z);
         } else {
           head.x = x;
           head.y = y;
@@ -171,18 +201,20 @@ export class RibbonTrail {
       }
     }
 
-    const count = this.samples.length;
+    const count = this.sampleCount;
     if (count < 2) {
-      this.geometry.setDrawRange(0, 0);
-      this.mesh.visible = false;
+      if (this.mesh.visible) {
+        this.geometry.setDrawRange(0, 0);
+        this.mesh.visible = false;
+      }
       return;
     }
 
     // 3. Build billboarded tapered white ribbon triangle strip
     for (let i = 0; i < count; i++) {
-      const pt = this.samples[i];
-      const prev = this.samples[Math.max(0, i - 1)];
-      const next = this.samples[Math.min(count - 1, i + 1)];
+      const pt = this.sampleAt(i);
+      const prev = this.sampleAt(i > 0 ? i - 1 : 0);
+      const next = this.sampleAt(i + 1 < count ? i + 1 : count - 1);
 
       this._dir.set(prev.x - next.x, prev.y - next.y, prev.z - next.z);
       if (this._dir.lengthSq() < 1e-6) {

@@ -20,6 +20,11 @@ extraResources:
     filter:
       - "**/*"
       - "!.gitkeep"
+  - from: electron/resources/audio
+    to: audio
+    filter:
+      - "**/*"
+      - "!.gitkeep"
 
 asar: true
 

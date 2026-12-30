@@ -5,11 +5,12 @@ import { SoundEngine } from './audio';
 import { AvatarRig, createAvatarRig, updateAvatarAnimation } from './character';
 import { buildCourse, streamCourseWindow } from './course';
 import {
+  PlatformPose,
   activateIronManFlight,
   applyBlastKnockback,
   computeCameraAim,
   createInitialPlayerState,
-  evaluatePlatformPose,
+  evaluatePlatformPoseInto,
   shortestAngleDelta,
   shouldAutoJump,
   stepPlayerPhysics,
@@ -172,11 +173,24 @@ const CLOUD_POOL_SIZE = 28;
 // Pre-allocated scratch math objects (zero GC in render loop)
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
+const _vDown = new THREE.Vector3(0, -1, 0);
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3();
 const _colTmp = new THREE.Color();
+const _pose: PlatformPose = {
+  x: 0,
+  y: 0,
+  z: 0,
+  dx: 0,
+  dy: 0,
+  dz: 0,
+  solid: true,
+  warning: false,
+  opacity: 1,
+};
+const SHADOW_TEXEL_WORLD = 56 / 1024;
 
 export function detectSoftwareWebGL(): boolean {
   try {
@@ -221,12 +235,38 @@ export class ObbyEngine {
   private sharedTntFlashMat: THREE.MeshBasicMaterial;
   private sharedMeteorGeo: THREE.IcosahedronGeometry;
   private sharedMeteorMat: THREE.MeshStandardMaterial;
+  private sharedLadderRailMat: THREE.MeshStandardMaterial;
+  private sharedLadderRungMat: THREE.MeshStandardMaterial;
+  private sharedLadderCapGeo: THREE.BoxGeometry;
+  private sharedTntWickGeo: THREE.CylinderGeometry;
+  private sharedTntWickMat: THREE.MeshBasicMaterial;
+  private sharedTntRingGeo: THREE.RingGeometry;
+  private sharedMeteorTailGeo: THREE.ConeGeometry;
+  private sharedMeteorTailMat: THREE.MeshBasicMaterial;
+  private sharedMeteorRingGeo: THREE.RingGeometry;
+  private sharedDroneBodyGeo: THREE.BoxGeometry;
+  private sharedDroneBodyMat: THREE.MeshStandardMaterial;
+  private sharedDroneEyeGeo: THREE.BoxGeometry;
+  private sharedDroneEyeMat: THREE.MeshBasicMaterial;
+  private sharedDroneCannonGeo: THREE.CylinderGeometry;
+  private sharedDroneCannonMat: THREE.MeshStandardMaterial;
+  private sharedDroneArmGeo: THREE.CylinderGeometry;
+  private sharedDroneArmMat: THREE.MeshStandardMaterial;
+  private sharedDroneRotorGeo: THREE.BoxGeometry;
+  private sharedDroneRotorMat: THREE.MeshStandardMaterial;
+  private sharedDroneDiscGeo: THREE.CircleGeometry;
+  private sharedDroneDiscMat: THREE.MeshBasicMaterial;
+  private sharedDroneBeamGeo: THREE.CylinderGeometry;
+  private sharedDroneRingGeo: THREE.RingGeometry;
+  private sharedDroneMissileGeo: THREE.CapsuleGeometry;
+  private sharedDroneMissileMat: THREE.MeshBasicMaterial;
   private staticMatCache = new Map<number, THREE.MeshStandardMaterial>();
   private trimMatCache = new Map<number, THREE.MeshStandardMaterial>();
 
   private platformRuntimes: PlatformRuntime[] = [];
   private platformMap = new Map<string, PlatformRuntime>();
   private propRuntimes: PropRuntime[] = [];
+  private propIdSet = new Set<string>();
   private clouds: CloudInstance[] = [];
   private ripples: RippleSlot[] = [];
   private rippleCursor = 0;
@@ -238,6 +278,8 @@ export class ObbyEngine {
   private particleMesh: THREE.InstancedMesh;
   private particles: ParticleSlot[] = [];
   private particleCursor = 0;
+  private activeParticleCount = 0;
+  private particleColorDirty = false;
 
   // Game loop state
   private phase: GamePhase = 'title';
@@ -246,6 +288,8 @@ export class ObbyEngine {
   private lastFrameMs = 0;
   private frameId = 0;
   private disposed = false;
+  private pausedByHidden = false;
+  private keepRunningInBackground = false;
   private resizeObserver: ResizeObserver;
 
   // Camera rig state (dynamically locked to the next parkour jump)
@@ -264,6 +308,7 @@ export class ObbyEngine {
   // HUD throttling & state
   private bestJumps = 0;
   private lastHudEmitMs = 0;
+  private lastHudKey = '';
   private toastCounter = 0;
   private checkpointToast: { id: number; stage: number; name: string } | null = null;
   private toastClearTimer = 0;
@@ -454,6 +499,80 @@ export class ObbyEngine {
         flatShading: true,
       }),
     );
+
+    // Shared ladder, hazard & drone GPU resources (eliminates shader recompiles & VRAM churn on redeems)
+    this.sharedLadderRailMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        roughness: 0.28,
+        metalness: 0.35,
+        emissive: 0x92400e,
+        emissiveIntensity: 0.22,
+      }),
+    );
+    this.sharedLadderRungMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0xfef3c7,
+        roughness: 0.32,
+        metalness: 0.2,
+      }),
+    );
+    this.sharedLadderCapGeo = this.track(new THREE.BoxGeometry(0.22, 0.16, 0.22));
+
+    this.sharedTntWickGeo = this.track(new THREE.CylinderGeometry(0.055, 0.065, 0.34, 6));
+    this.sharedTntWickMat = this.track(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
+    this.sharedTntRingGeo = this.track(new THREE.RingGeometry(0.95, 1.28, 28));
+    this.sharedMeteorTailGeo = this.track(new THREE.ConeGeometry(0.95, 3.6, 12, 1, true));
+    this.sharedMeteorTailMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0xff7b00,
+        transparent: true,
+        opacity: 0.62,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    this.sharedMeteorRingGeo = this.track(new THREE.RingGeometry(1.15, 1.52, 32));
+
+    this.sharedDroneBodyGeo = this.track(new THREE.BoxGeometry(1.02, 0.3, 0.96));
+    this.sharedDroneBodyMat = this.track(
+      new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        metalness: 0.82,
+        roughness: 0.26,
+      }),
+    );
+    this.sharedDroneEyeGeo = this.track(new THREE.BoxGeometry(0.5, 0.12, 0.12));
+    this.sharedDroneEyeMat = this.track(new THREE.MeshBasicMaterial({ color: 0xf43f5e }));
+    this.sharedDroneCannonGeo = this.track(new THREE.CylinderGeometry(0.08, 0.11, 0.36, 8));
+    this.sharedDroneCannonMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.85, roughness: 0.25 }),
+    );
+    this.sharedDroneArmGeo = this.track(new THREE.CylinderGeometry(0.04, 0.04, 0.78, 6));
+    this.sharedDroneArmMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6 }),
+    );
+    this.sharedDroneRotorGeo = this.track(new THREE.BoxGeometry(0.72, 0.025, 0.09));
+    this.sharedDroneRotorMat = this.track(
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.3 }),
+    );
+    this.sharedDroneDiscGeo = this.track(new THREE.CircleGeometry(0.38, 12));
+    this.sharedDroneDiscMat = this.track(
+      new THREE.MeshBasicMaterial({
+        color: 0x94a3b8,
+        transparent: true,
+        opacity: 0.24,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.sharedDroneBeamGeo = this.track(
+      new THREE.CylinderGeometry(0.05, 0.14, 4.9, 10, 1, true),
+    );
+    this.sharedDroneRingGeo = this.track(new THREE.RingGeometry(0.95, 1.32, 28));
+    this.sharedDroneMissileGeo = this.track(new THREE.CapsuleGeometry(0.18, 0.65, 6, 10));
+    this.sharedDroneMissileMat = this.track(new THREE.MeshBasicMaterial({ color: 0xfef08a }));
 
     // Course data & initial player state
     this.course = buildCourse();
@@ -846,45 +965,32 @@ export class ObbyEngine {
       const railOffsetX = lad.width * 0.5;
       // Mount flush against the platform's approaching front face
       const localZ = def.size.z * 0.5 + 0.14;
-      const railMat = new THREE.MeshStandardMaterial({
-        color: 0xfacc15,
-        roughness: 0.28,
-        metalness: 0.35,
-        emissive: 0x92400e,
-        emissiveIntensity: 0.22,
-      });
-      const rungMat = new THREE.MeshStandardMaterial({
-        color: 0xfef3c7,
-        roughness: 0.32,
-        metalness: 0.2,
-      });
       const railGeo = new THREE.BoxGeometry(0.14, ladderH, 0.14);
       const rungGeo = new THREE.CylinderGeometry(0.058, 0.058, lad.width + 0.08, 10);
       rungGeo.rotateZ(Math.PI * 0.5);
-      const capGeo = new THREE.BoxGeometry(0.22, 0.16, 0.22);
-      ownedDisposables.push(railMat, rungMat, railGeo, rungGeo, capGeo);
+      ownedDisposables.push(railGeo, rungGeo);
 
       const bottomLocalY = lad.bottomY - def.position.y;
       const centerLocalY = bottomLocalY + ladderH * 0.5;
 
-      const leftRail = new THREE.Mesh(railGeo, railMat);
+      const leftRail = new THREE.Mesh(railGeo, this.sharedLadderRailMat);
       leftRail.position.set(-railOffsetX, centerLocalY, localZ);
       leftRail.castShadow = !this.isSoftwareGl;
-      const rightRail = new THREE.Mesh(railGeo, railMat);
+      const rightRail = new THREE.Mesh(railGeo, this.sharedLadderRailMat);
       rightRail.position.set(railOffsetX, centerLocalY, localZ);
       rightRail.castShadow = !this.isSoftwareGl;
       ladderGroup.add(leftRail, rightRail);
 
       // Decorative end caps on top of the ladder rails
-      const leftCap = new THREE.Mesh(capGeo, rungMat);
+      const leftCap = new THREE.Mesh(this.sharedLadderCapGeo, this.sharedLadderRungMat);
       leftCap.position.set(-railOffsetX, bottomLocalY + ladderH + 0.04, localZ);
-      const rightCap = new THREE.Mesh(capGeo, rungMat);
+      const rightCap = new THREE.Mesh(this.sharedLadderCapGeo, this.sharedLadderRungMat);
       rightCap.position.set(railOffsetX, bottomLocalY + ladderH + 0.04, localZ);
       ladderGroup.add(leftCap, rightCap);
 
       for (let r = 0; r < lad.rungCount; r++) {
         const t = (r + 0.6) / (lad.rungCount + 0.2);
-        const rung = new THREE.Mesh(rungGeo, rungMat);
+        const rung = new THREE.Mesh(rungGeo, this.sharedLadderRungMat);
         rung.position.set(0, bottomLocalY + t * (ladderH - 0.3), localZ);
         rung.castShadow = !this.isSoftwareGl;
         ladderGroup.add(rung);
@@ -912,7 +1018,7 @@ export class ObbyEngine {
 
   private spawnPropMesh(prop: PropDef): void {
     if (prop.kind !== 'window-tower') return;
-    if (this.propRuntimes.some((p) => p.id === prop.id)) return;
+    if (this.propIdSet.has(prop.id)) return;
 
     const tower = new THREE.Group();
     tower.position.set(prop.position.x, prop.position.y, prop.position.z);
@@ -956,6 +1062,7 @@ export class ObbyEngine {
     tower.add(cap);
 
     this.scene.add(tower);
+    this.propIdSet.add(prop.id);
     this.propRuntimes.push({ id: prop.id, group: tower });
   }
 
@@ -978,6 +1085,7 @@ export class ObbyEngine {
   }
 
   private removePropMesh(id: string): void {
+    if (!this.propIdSet.delete(id)) return;
     const idx = this.propRuntimes.findIndex((p) => p.id === id);
     if (idx === -1) return;
     this.scene.remove(this.propRuntimes[idx].group);
@@ -1052,12 +1160,16 @@ export class ObbyEngine {
     upBias = 4.2,
   ): void {
     for (let i = 0; i < count; i++) {
-      const slot = this.particles[this.particleCursor];
+      const slotIdx = this.particleCursor;
+      const slot = this.particles[slotIdx];
       this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
 
       const angle = Math.random() * Math.PI * 2;
       const spd = (0.35 + Math.random() * 0.85) * speed;
-      slot.active = true;
+      if (!slot.active) {
+        slot.active = true;
+        this.activeParticleCount += 1;
+      }
       slot.x = x + (Math.random() - 0.5) * 0.45;
       slot.y = y + (Math.random() - 0.5) * 0.22;
       slot.z = z + (Math.random() - 0.5) * 0.45;
@@ -1072,6 +1184,8 @@ export class ObbyEngine {
       slot.maxLife = 0.42 + Math.random() * 0.42;
       slot.scale = 0.55 + Math.random() * 0.65;
       slot.color.setHex(colors[i % colors.length]);
+      this.particleMesh.setColorAt(slotIdx, slot.color);
+      this.particleColorDirty = true;
     }
   }
 
@@ -1134,9 +1248,27 @@ export class ObbyEngine {
     }
   };
 
+  public setKeepRunningInBackground(enabled: boolean): void {
+    this.keepRunningInBackground = enabled;
+    if (enabled && this.pausedByHidden && !this.disposed) {
+      this.pausedByHidden = false;
+      this.lastFrameMs = performance.now();
+      this.tick();
+    }
+  }
+
   private handleVisibilityChange = (): void => {
-    if (!document.hidden) {
-      this.handleResize();
+    if (document.hidden) {
+      if (!this.keepRunningInBackground) {
+        this.pausedByHidden = true;
+      }
+      return;
+    }
+    this.handleResize();
+    if (this.pausedByHidden && !this.disposed) {
+      this.pausedByHidden = false;
+      this.lastFrameMs = performance.now();
+      this.tick();
     }
   };
 
@@ -1224,6 +1356,14 @@ export class ObbyEngine {
   public setMuted(muted: boolean): void {
     this.sound.setMuted(muted);
     this.emitHud(true);
+  }
+
+  public setVolume(percent: number): void {
+    this.sound.setVolume(percent);
+  }
+
+  public setCustomBgmUrl(url: string | null): void {
+    this.sound.setCustomBgmUrl(url);
   }
 
   public setEventCooldownDuration(seconds: number): void {
@@ -1331,7 +1471,7 @@ export class ObbyEngine {
     let bestTop = -Infinity;
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
-      const pose = evaluatePlatformPose(rt.def, this.simTime);
+      const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
       if (!pose.solid) continue;
       const halfX = rt.def.size.x * 0.5 + 0.5;
       const halfZ = rt.def.size.z * 0.5 + 0.5;
@@ -1362,13 +1502,10 @@ export class ObbyEngine {
     group.add(mainMesh);
 
     // Sparkling fuse wick on top of TNT block
-    const wickGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.34, 6);
-    const wickMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-    const wick = new THREE.Mesh(wickGeo, wickMat);
+    const wick = new THREE.Mesh(this.sharedTntWickGeo, this.sharedTntWickMat);
     wick.position.set(0, 0.72, 0);
     wick.rotation.z = 0.24;
     group.add(wick);
-    ownedDisposables.push(wickGeo, wickMat);
 
     const flashMesh = new THREE.Mesh(this.sharedTntGeo, this.sharedTntFlashMat);
     flashMesh.scale.set(1.03, 1.03, 1.03);
@@ -1376,7 +1513,6 @@ export class ObbyEngine {
     group.add(flashMesh);
 
     // Crisp pulsing ground warning ring beneath the falling TNT
-    const ringGeo = new THREE.RingGeometry(0.95, 1.28, 28);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xff3b30,
       transparent: true,
@@ -1384,11 +1520,11 @@ export class ObbyEngine {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const warningRing = new THREE.Mesh(ringGeo, ringMat);
+    const warningRing = new THREE.Mesh(this.sharedTntRingGeo, ringMat);
     warningRing.rotation.x = -Math.PI * 0.5;
     warningRing.position.set(tx, targetY + 0.05, tz);
     this.scene.add(warningRing);
-    ownedDisposables.push(ringGeo, ringMat);
+    ownedDisposables.push(ringMat);
 
     this.scene.add(group);
     this.activeHazards.push({
@@ -1451,24 +1587,13 @@ export class ObbyEngine {
     group.add(mainMesh);
 
     // Glowing fiery plasma tail cone trailing behind the meteor velocity vector
-    const tailGeo = new THREE.ConeGeometry(0.95, 3.6, 12, 1, true);
-    const tailMat = new THREE.MeshBasicMaterial({
-      color: 0xff7b00,
-      transparent: true,
-      opacity: 0.62,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    const tailMesh = new THREE.Mesh(tailGeo, tailMat);
-    const velVec = new THREE.Vector3(tx - startX, targetY + 0.6 - startY, tz - startZ).normalize();
-    tailMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), velVec);
-    tailMesh.position.copy(velVec).multiplyScalar(-1.85);
+    const tailMesh = new THREE.Mesh(this.sharedMeteorTailGeo, this.sharedMeteorTailMat);
+    _v1.set(tx - startX, targetY + 0.6 - startY, tz - startZ).normalize();
+    tailMesh.quaternion.setFromUnitVectors(_vDown, _v1);
+    tailMesh.position.copy(_v1).multiplyScalar(-1.85);
     group.add(tailMesh);
-    ownedDisposables.push(tailGeo, tailMat);
 
     // Pulsing ground target warning reticle right in front of the player
-    const ringGeo = new THREE.RingGeometry(1.15, 1.52, 32);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xff6a00,
       transparent: true,
@@ -1476,11 +1601,11 @@ export class ObbyEngine {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const warningRing = new THREE.Mesh(ringGeo, ringMat);
+    const warningRing = new THREE.Mesh(this.sharedMeteorRingGeo, ringMat);
     warningRing.rotation.x = -Math.PI * 0.5;
     warningRing.position.set(tx, targetY + 0.06, tz);
     this.scene.add(warningRing);
-    ownedDisposables.push(ringGeo, ringMat);
+    ownedDisposables.push(ringMat);
 
     this.scene.add(group);
     if (!this.sound.isMuted()) this.sound.playMeteorIncoming();
@@ -1790,43 +1915,19 @@ export class ObbyEngine {
     const startZ = drop.z - Math.sin(this.camYaw) * 6.5 - Math.cos(this.camYaw) * 6.0;
     group.position.set(startX, startY, startZ);
 
-    const bodyGeo = new THREE.BoxGeometry(1.02, 0.3, 0.96);
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      metalness: 0.82,
-      roughness: 0.26,
-    });
-    const fuselage = new THREE.Mesh(bodyGeo, bodyMat);
+    const fuselage = new THREE.Mesh(this.sharedDroneBodyGeo, this.sharedDroneBodyMat);
     fuselage.castShadow = !this.isSoftwareGl;
     group.add(fuselage);
 
-    const eyeGeo = new THREE.BoxGeometry(0.5, 0.12, 0.12);
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    const eye = new THREE.Mesh(this.sharedDroneEyeGeo, this.sharedDroneEyeMat);
     eye.position.set(0, 0, -0.49);
     group.add(eye);
 
-    const cannonGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.36, 8);
-    const cannonMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.85, roughness: 0.25 });
-    const cannon = new THREE.Mesh(cannonGeo, cannonMat);
+    const cannon = new THREE.Mesh(this.sharedDroneCannonGeo, this.sharedDroneCannonMat);
     cannon.position.set(0, -0.26, 0);
     group.add(cannon);
 
     const rotors: THREE.Mesh[] = [];
-    const armGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.78, 6);
-    const armMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6 });
-    const rotorGeo = new THREE.BoxGeometry(0.72, 0.025, 0.09);
-    const rotorMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.3 });
-    const discGeo = new THREE.CircleGeometry(0.38, 12);
-    const discMat = new THREE.MeshBasicMaterial({
-      color: 0x94a3b8,
-      transparent: true,
-      opacity: 0.24,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    ownedDisposables.push(bodyGeo, bodyMat, eyeGeo, eyeMat, cannonGeo, cannonMat, armGeo, armMat, rotorGeo, rotorMat, discGeo, discMat);
-
     const armOffsets = [
       { x: -0.62, z: -0.62, rotY: Math.PI / 4 },
       { x: 0.62, z: -0.62, rotY: -Math.PI / 4 },
@@ -1835,18 +1936,18 @@ export class ObbyEngine {
     ];
 
     for (const off of armOffsets) {
-      const arm = new THREE.Mesh(armGeo, armMat);
+      const arm = new THREE.Mesh(this.sharedDroneArmGeo, this.sharedDroneArmMat);
       arm.position.set(off.x * 0.5, 0.06, off.z * 0.5);
       arm.rotation.z = Math.PI * 0.5;
       arm.rotation.y = off.rotY;
       group.add(arm);
 
-      const disc = new THREE.Mesh(discGeo, discMat);
+      const disc = new THREE.Mesh(this.sharedDroneDiscGeo, this.sharedDroneDiscMat);
       disc.rotation.x = -Math.PI * 0.5;
       disc.position.set(off.x, 0.2, off.z);
       group.add(disc);
 
-      const rotor = new THREE.Mesh(rotorGeo, rotorMat);
+      const rotor = new THREE.Mesh(this.sharedDroneRotorGeo, this.sharedDroneRotorMat);
       rotor.position.set(off.x, 0.21, off.z);
       group.add(rotor);
       rotors.push(rotor);
@@ -1854,7 +1955,6 @@ export class ObbyEngine {
 
     // Volumetric glowing cylinder laser beam (visible across ALL WebGL drivers!)
     const beamHeight = 4.9;
-    const beamGeo = new THREE.CylinderGeometry(0.05, 0.14, beamHeight, 10, 1, true);
     const laserMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
       transparent: true,
@@ -1863,13 +1963,12 @@ export class ObbyEngine {
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    const laserBeam = new THREE.Mesh(beamGeo, laserMat);
+    const laserBeam = new THREE.Mesh(this.sharedDroneBeamGeo, laserMat);
     laserBeam.position.set(0, -beamHeight * 0.5 - 0.3, 0);
     group.add(laserBeam);
-    ownedDisposables.push(beamGeo, laserMat);
+    ownedDisposables.push(laserMat);
 
     // Pulsing red target reticle on the platform below
-    const ringGeo = new THREE.RingGeometry(0.95, 1.32, 28);
     const targetRingMat = new THREE.MeshBasicMaterial({
       color: 0xf43f5e,
       transparent: true,
@@ -1877,11 +1976,11 @@ export class ObbyEngine {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    const targetRing = new THREE.Mesh(ringGeo, targetRingMat);
+    const targetRing = new THREE.Mesh(this.sharedDroneRingGeo, targetRingMat);
     targetRing.rotation.x = -Math.PI * 0.5;
     targetRing.position.set(drop.x, targetY + 0.06, drop.z);
     this.scene.add(targetRing);
-    ownedDisposables.push(ringGeo, targetRingMat);
+    ownedDisposables.push(targetRingMat);
 
     this.scene.add(group);
     if (!this.sound.isMuted()) this.sound.playDroneAttack();
@@ -1916,8 +2015,6 @@ export class ObbyEngine {
       this.scene.remove(d.targetRing);
       if (d.missile) {
         this.scene.remove(d.missile.mesh);
-        d.missile.mesh.geometry.dispose();
-        (d.missile.mesh.material as THREE.Material).dispose();
       }
       d.ownedDisposables.forEach((res) => res.dispose());
     }
@@ -1973,9 +2070,10 @@ export class ObbyEngine {
           this.spawnBurst(d.hoverX, d.hoverY - 0.35, d.hoverZ, 12, [0xf43f5e, 0xfef08a, 0xffffff], 3.8, -1.2);
 
           // Bright elongated plasma bolt
-          const missileGeo = new THREE.CapsuleGeometry(0.18, 0.65, 6, 10);
-          const missileMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-          const missileMesh = new THREE.Mesh(missileGeo, missileMat);
+          const missileMesh = new THREE.Mesh(
+            this.sharedDroneMissileGeo,
+            this.sharedDroneMissileMat,
+          );
           missileMesh.position.set(d.hoverX, d.hoverY - 0.45, d.hoverZ);
           this.scene.add(missileMesh);
           d.missile = {
@@ -1995,8 +2093,6 @@ export class ObbyEngine {
 
           if (d.missile.y <= d.targetY + 0.25) {
             this.scene.remove(d.missile.mesh);
-            d.missile.mesh.geometry.dispose();
-            (d.missile.mesh.material as THREE.Material).dispose();
             d.missile = undefined;
             d.targetRingMat.opacity = 0;
 
@@ -2016,7 +2112,7 @@ export class ObbyEngine {
 
             for (let j = 0; j < this.platformRuntimes.length; j++) {
               const rt = this.platformRuntimes[j];
-              const pose = evaluatePlatformPose(rt.def, this.simTime);
+              const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
               if (
                 Math.abs(d.targetX - pose.x) <= rt.def.size.x * 0.5 + 1.2 &&
                 Math.abs(d.targetZ - pose.z) <= rt.def.size.z * 0.5 + 1.2
@@ -2104,7 +2200,7 @@ export class ObbyEngine {
 
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
-      const pose = evaluatePlatformPose(rt.def, this.simTime);
+      const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
       if (
         Math.abs(h.x - pose.x) <= rt.def.size.x * 0.5 + 1.2 &&
         Math.abs(h.z - pose.z) <= rt.def.size.z * 0.5 + 1.2
@@ -2279,7 +2375,6 @@ export class ObbyEngine {
   private emitHud(force = false): void {
     const now = performance.now();
     if (!force && now - this.lastHudEmitMs < 110) return;
-    this.lastHudEmitMs = now;
 
     const busy = this.isExclusiveEventBusy();
     const maxBuff = Math.max(
@@ -2290,20 +2385,36 @@ export class ObbyEngine {
     );
     const activeEventRemaining =
       maxBuff > 0 ? maxBuff : busy ? Math.max(0.8, this.eventCooldownTimer) : 0;
+    const mostActive = this.activeUsers.getMostActive();
+    const stageProgress = Math.round(this.player.maxProgress);
+    const spd = Math.round(Math.max(0, this.player.speedBoostTimer) * 10);
+    const hov = Math.round(Math.max(0, this.player.hoverBoardTimer) * 10);
+    const jmp = Math.round(Math.max(0, this.player.jumpBoostTimer) * 10);
+    const shd = Math.round(Math.max(0, this.player.shieldTimer) * 10);
+    const fly = Math.round(Math.max(0, this.player.flyTimer) * 10);
+    const cd = Math.round(Math.max(0, this.eventCooldownTimer) * 10);
+    const evr = Math.round(Math.max(0, activeEventRemaining) * 10);
+    const locked = busy || this.eventCooldownTimer > 0.001;
+    const muted = this.sound.isMuted();
+
+    const key = `${this.phase}|${this.player.stage}|${stageProgress}|${this.player.falls}|${muted ? 1 : 0}|${this.checkpointToast?.id ?? 0}|${this.activeRedeemToast?.id ?? 0}|${mostActive?.username ?? ''}:${mostActive?.count ?? 0}|${spd}|${hov}|${jmp}|${shd}|${fly}|${cd}|${evr}|${locked ? 1 : 0}`;
+    if (!force && key === this.lastHudKey) return;
+    this.lastHudKey = key;
+    this.lastHudEmitMs = now;
 
     this.onHudUpdate({
       phase: this.phase,
       stage: this.player.stage,
       stageName: this.player.stageName,
-      stageProgress: Math.round(this.player.maxProgress),
+      stageProgress,
       jumps: this.player.maxSeqReached,
       bestJumps: this.bestJumps,
       elapsedSeconds: this.player.elapsedTime,
       falls: this.player.falls,
-      muted: this.sound.isMuted(),
+      muted,
       checkpointToast: this.checkpointToast,
       activeRedeemToast: this.activeRedeemToast,
-      mostActiveUser: this.activeUsers.getMostActive(),
+      mostActiveUser: mostActive,
       speedBoostRemaining: Math.max(0, this.player.speedBoostTimer),
       hoverBoardRemaining: Math.max(0, this.player.hoverBoardTimer),
       jumpBoostRemaining: Math.max(0, this.player.jumpBoostTimer),
@@ -2311,11 +2422,19 @@ export class ObbyEngine {
       flyRemaining: Math.max(0, this.player.flyTimer),
       eventCooldownRemaining: Math.max(0, this.eventCooldownTimer),
       activeEventRemaining: Math.max(0, activeEventRemaining),
-      exclusiveEventLocked: busy || this.eventCooldownTimer > 0.001,
+      exclusiveEventLocked: locked,
     });
   }
 
   private updateParticles(dt: number): void {
+    if (this.activeParticleCount === 0) {
+      if (this.particleColorDirty && this.particleMesh.instanceColor) {
+        this.particleMesh.instanceColor.needsUpdate = true;
+        this.particleColorDirty = false;
+      }
+      return;
+    }
+
     let anyChanged = false;
     for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
       const p = this.particles[i];
@@ -2324,6 +2443,7 @@ export class ObbyEngine {
       p.life += dt;
       if (p.life >= p.maxLife) {
         p.active = false;
+        this.activeParticleCount = Math.max(0, this.activeParticleCount - 1);
         _mat4.makeScale(0, 0, 0);
         this.particleMesh.setMatrixAt(i, _mat4);
         continue;
@@ -2344,12 +2464,14 @@ export class ObbyEngine {
       _scale.set(s, s, s);
       _mat4.compose(_v1, _quat, _scale);
       this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, p.color);
     }
 
     if (anyChanged) {
       this.particleMesh.instanceMatrix.needsUpdate = true;
-      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.particleColorDirty && this.particleMesh.instanceColor) {
+      this.particleMesh.instanceColor.needsUpdate = true;
+      this.particleColorDirty = false;
     }
   }
 
@@ -2379,7 +2501,7 @@ export class ObbyEngine {
 
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
-      const pose = evaluatePlatformPose(rt.def, this.simTime);
+      const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
       if (!pose.solid) continue;
 
       const topY = pose.y + rt.sinkOffset + rt.def.size.y * 0.5;
@@ -2430,14 +2552,15 @@ export class ObbyEngine {
   }
 
   private tick = (): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.pausedByHidden) return;
 
     const nowMs = performance.now();
     const rawDt = Math.min((nowMs - this.lastFrameMs) / 1000, PHYSICS.MAX_DT);
     this.lastFrameMs = nowMs;
-    this.wallTime += rawDt;
-
-    this.updateCloudBubble();
+    if (this.phase !== 'paused') {
+      this.wallTime += rawDt;
+      this.updateCloudBubble();
+    }
 
     if (this.phase === 'playing') {
       this.simTime += rawDt;
@@ -2619,37 +2742,44 @@ export class ObbyEngine {
     let groundedSink = 0;
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
-      const pose = evaluatePlatformPose(rt.def, this.simTime);
+      const isDynamic = Boolean(rt.def.moving || rt.def.blink);
+      const isSettled = rt.sinkOffset === 0 && rt.sinkVel === 0;
 
-      // Soft memory-foam ASMR cushion spring back to rest
-      const springSink = -rt.sinkOffset * 180;
-      rt.sinkVel = (rt.sinkVel + springSink * rawDt) * Math.exp(-13 * rawDt);
-      rt.sinkOffset += rt.sinkVel * rawDt;
-      if (Math.abs(rt.sinkOffset) < 0.0005 && Math.abs(rt.sinkVel) < 0.005) {
-        rt.sinkOffset = 0;
-        rt.sinkVel = 0;
-      }
+      if (isDynamic || !isSettled) {
+        const pose = evaluatePlatformPoseInto(rt.def, this.simTime, _pose);
 
-      rt.group.position.set(pose.x, pose.y + rt.sinkOffset, pose.z);
-      if (this.player.grounded && this.player.groundPlatformId === rt.def.id) {
-        groundedSink = rt.sinkOffset;
-      }
+        if (!isSettled) {
+          // Soft memory-foam ASMR cushion spring back to rest
+          const springSink = -rt.sinkOffset * 180;
+          rt.sinkVel = (rt.sinkVel + springSink * rawDt) * Math.exp(-13 * rawDt);
+          rt.sinkOffset += rt.sinkVel * rawDt;
+          if (Math.abs(rt.sinkOffset) < 0.0005 && Math.abs(rt.sinkVel) < 0.005) {
+            rt.sinkOffset = 0;
+            rt.sinkVel = 0;
+          }
+        }
 
-      if (rt.def.blink) {
-        rt.material.opacity = pose.opacity;
-        rt.mainMesh.visible = pose.opacity > 0.05;
-        if (pose.warning) {
-          rt.material.emissive.setHex(0xffffff);
-          rt.material.emissiveIntensity = 0.25 + Math.sin(this.wallTime * 28) * 0.2;
-        } else {
-          rt.material.emissiveIntensity = 0;
+        rt.group.position.set(pose.x, pose.y + rt.sinkOffset, pose.z);
+        if (this.player.grounded && this.player.groundPlatformId === rt.def.id) {
+          groundedSink = rt.sinkOffset;
+        }
+
+        if (rt.def.blink) {
+          rt.material.opacity = pose.opacity;
+          rt.mainMesh.visible = pose.opacity > 0.05;
+          if (pose.warning) {
+            rt.material.emissive.setHex(0xffffff);
+            rt.material.emissiveIntensity = 0.25 + Math.sin(this.wallTime * 28) * 0.2;
+          } else {
+            rt.material.emissiveIntensity = 0;
+          }
         }
       }
 
       if (rt.portalMat && rt.glowSprite) {
         const distToPlayer = Math.hypot(
-          pose.x - this.player.x,
-          pose.z - this.player.z,
+          rt.def.position.x - this.player.x,
+          rt.def.position.z - this.player.z,
         );
         const fogFade = THREE.MathUtils.clamp((104 - distToPlayer) / 48, 0, 1);
 
@@ -2821,7 +2951,7 @@ export class ObbyEngine {
         this.player.flyState !== null ||
         this.player.tumbleTimer > 0 ||
         this.player.speedBoostTimer > 0;
-      this.avatar.root.updateMatrixWorld(true);
+      this.avatar.bodyPivot.updateWorldMatrix(true, false);
       _v1.set(0, 1.05, 0.24);
       this.avatar.bodyPivot.localToWorld(_v1);
       this.ribbonTrail.update({
@@ -2835,8 +2965,12 @@ export class ObbyEngine {
       });
     }
 
-    this.sunLight.position.set(this.player.x + 28, this.player.y + 46, this.player.z + 22);
-    this.sunLight.target.position.set(this.player.x, this.player.y, this.player.z - 8);
+    // Snap directional shadow camera target to texel grid to prevent shadow swimming/shimmer
+    const snapX = Math.round(this.player.x / SHADOW_TEXEL_WORLD) * SHADOW_TEXEL_WORLD;
+    const snapY = Math.round(this.player.y / SHADOW_TEXEL_WORLD) * SHADOW_TEXEL_WORLD;
+    const snapZ = Math.round((this.player.z - 8) / SHADOW_TEXEL_WORLD) * SHADOW_TEXEL_WORLD;
+    this.sunLight.target.position.set(snapX, snapY, snapZ);
+    this.sunLight.position.set(snapX + 28, snapY + 46, snapZ + 30);
 
     this.renderer.render(this.scene, this.camera);
 

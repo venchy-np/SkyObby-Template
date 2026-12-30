@@ -66,6 +66,9 @@ export interface StreamConfig {
   cpuPreset?: 'ultrafast' | 'superfast' | 'veryfast';
   captureSource?: 'gamewindow' | 'testsrc' | 'desktop';
   gameVolume: number;
+  audioEnabled?: boolean;
+  customBgmPath?: string;
+  customBgmName?: string;
   eventCooldownSeconds?: number;
   tntEnabled?: boolean;
   meteorEnabled?: boolean;
@@ -96,6 +99,7 @@ export interface DesktopAPI {
   }) => Promise<DesktopOAuthTokens>;
   backupConfig: () => Promise<{ ok: boolean; message: string }>;
   restoreConfig: () => Promise<{ ok: boolean; message: string; config?: StreamConfig | null }>;
+  selectBgmFile: () => Promise<{ ok: boolean; path?: string; name?: string; message?: string }>;
   openExternal: (url: string) => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
   quit: () => Promise<void>;

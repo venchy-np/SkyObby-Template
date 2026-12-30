@@ -192,6 +192,27 @@ function registerIpcHandlers(): void {
     return { ok: success, message: success ? 'Configuration restored successfully.' : 'Failed to restore.', config };
   });
 
+  ipcMain.handle('stream:select-bgm', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Choose Background Music (.mp3)',
+      filters: [{ name: 'Audio Files', extensions: ['mp3', 'wav', 'ogg', 'm4a'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths.length) {
+      return { ok: false, message: 'Canceled' };
+    }
+    const filePath = res.filePaths[0];
+    const fileName = path.basename(filePath);
+    const current = loadStreamConfig();
+    saveStreamConfig({
+      ...current,
+      customBgmPath: filePath,
+      customBgmName: fileName,
+      audioEnabled: true,
+    });
+    return { ok: true, path: filePath, name: fileName, message: `Selected BGM: ${fileName}` };
+  });
+
   ipcMain.handle('app:toggle-fullscreen', () => {
     if (!mainWindow) return false;
     const next = !mainWindow.isFullScreen();
