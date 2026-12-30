@@ -1,10 +1,21 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron';
 import path from 'node:path';
 import {
   getFfmpegInfo,
   remuxClipWithFfmpeg,
   type RemuxClipRequest,
 } from './ffmpeg';
+import {
+  loadStreamConfig,
+  saveStreamConfig,
+  backupStreamConfig,
+  restoreStreamConfig,
+  startYouTubeLivestream,
+  stopYouTubeLivestream,
+  writeStreamFrame,
+  setStreamStatusListener,
+  type StreamConfig,
+} from './streaming';
 
 const DEV_SERVER_URL = process.env.VITE_DEV_SERVER_URL;
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -108,6 +119,51 @@ function registerIpcHandlers(): void {
     remuxClipWithFfmpeg(req, process.resourcesPath, APP_ROOT)
   );
 
+  ipcMain.handle('stream:load-config', () => loadStreamConfig());
+  ipcMain.handle('stream:save-config', (_event, cfg: StreamConfig) => saveStreamConfig(cfg));
+  ipcMain.handle('stream:start', (_event, cfg: StreamConfig) => {
+    saveStreamConfig(cfg);
+    return startYouTubeLivestream(cfg, process.resourcesPath, APP_ROOT);
+  });
+  ipcMain.handle('stream:stop', () => stopYouTubeLivestream());
+  ipcMain.handle('stream:write-frame', (_event, frameBytes: Uint8Array) =>
+    writeStreamFrame(frameBytes),
+  );
+  setStreamStatusListener((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('stream:status', status);
+    }
+  });
+
+  ipcMain.handle('app:open-external', async (_event, url: string) => {
+    if (!isSafeExternalUrl(url)) return false;
+    await shell.openExternal(url);
+    return true;
+  });
+
+  ipcMain.handle('stream:backup-config', async () => {
+    const res = await dialog.showSaveDialog({
+      title: 'Backup Stream Configuration',
+      defaultPath: 'sky_obby_config_backup.json',
+      filters: [{ name: 'JSON Files', extensions: ['json'] }],
+    });
+    if (res.canceled || !res.filePath) return { ok: false, message: 'Canceled' };
+    const success = backupStreamConfig(res.filePath);
+    return { ok: success, message: success ? 'Backup saved successfully.' : 'Failed to save backup.' };
+  });
+
+  ipcMain.handle('stream:restore-config', async () => {
+    const res = await dialog.showOpenDialog({
+      title: 'Restore Stream Configuration',
+      filters: [{ name: 'JSON Files', extensions: ['json'] }],
+      properties: ['openFile'],
+    });
+    if (res.canceled || !res.filePaths.length) return { ok: false, message: 'Canceled', config: null };
+    const success = restoreStreamConfig(res.filePaths[0]);
+    const config = loadStreamConfig();
+    return { ok: success, message: success ? 'Configuration restored successfully.' : 'Failed to restore.', config };
+  });
+
   ipcMain.handle('app:toggle-fullscreen', () => {
     if (!mainWindow) return false;
     const next = !mainWindow.isFullScreen();
@@ -116,6 +172,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('app:quit', () => {
+    stopYouTubeLivestream();
     app.quit();
   });
 }
@@ -144,7 +201,12 @@ if (!hasSingleInstanceLock) {
     });
   });
 
+  app.on('before-quit', () => {
+    stopYouTubeLivestream();
+  });
+
   app.on('window-all-closed', () => {
+    stopYouTubeLivestream();
     if (process.platform !== 'darwin') {
       app.quit();
     }

@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCourse, getPlatformBySeq, streamCourseWindow } from './course';
+import { STAGE_THEMES, buildCourse, getPlatformBySeq, streamCourseWindow } from './course';
 import {
+  activateIronManFlight,
   applyBlastKnockback,
   computeCameraAim,
   createInitialPlayerState,
   evaluateArcY,
   evaluatePlatformPose,
+  selectJumpTargetSeq,
   shouldAutoJump,
   stepPlayerPhysics,
 } from './physics';
@@ -156,8 +158,20 @@ test('falling below dynamic killY respawns at active streamed checkpoint and inc
   state.y = state.checkpointPos.y - 18.0;
 
   const events = stepPlayerPhysics(state, course, { jumpJustPressed: false }, 5.0, 0.016);
-  assert.ok(events.some((e) => e.type === 'respawn'));
+  assert.ok(events.some((e) => e.type === 'death'));
+  assert.ok(state.deathTimer > 0);
+
+  let sawRespawn = false;
+  for (let i = 0; i < 60; i++) {
+    const stepEvs = stepPlayerPhysics(state, course, { jumpJustPressed: false }, 5.0 + i * 0.02, 0.02);
+    if (stepEvs.some((e) => e.type === 'respawn')) {
+      sawRespawn = true;
+      break;
+    }
+  }
+  assert.equal(sawRespawn, true);
   assert.equal(state.falls, 1);
+  assert.equal(state.grounded, true);
   assert.equal(state.currentPlatformIndex, cp1.seqIndex);
   assert.equal(state.grounded, true);
 });
@@ -234,3 +248,130 @@ test('shouldAutoJump plays the course autonomously across 40+ platforms and reco
   assert.ok(state.stage >= 4);
 });
 
+test('shieldTimer blocks blast knockback and consumes the shield', () => {
+  const course = buildCourse(4242);
+  const state = createInitialPlayerState(course);
+  state.shieldTimer = 10.0;
+
+  const hit = applyBlastKnockback(state, state.x - 1, state.z + 1, 1.2);
+  assert.equal(hit, false);
+  assert.equal(state.shieldTimer, 0);
+  assert.equal(state.grounded, true);
+  assert.equal(state.tumbleTimer, 0);
+
+  const secondHit = applyBlastKnockback(state, state.x - 1, state.z + 1, 1.0);
+  assert.equal(secondHit, true);
+  assert.equal(state.grounded, false);
+});
+
+test('jumpBoostTimer increases jump peak height cleanly', () => {
+  const course = buildCourse(4242);
+  const normal = createInitialPlayerState(course);
+  const boosted = createInitialPlayerState(course);
+  boosted.jumpBoostTimer = 9.0;
+
+  stepPlayerPhysics(normal, course, { jumpJustPressed: true }, 0, 0.016);
+  stepPlayerPhysics(boosted, course, { jumpJustPressed: true }, 0, 0.016);
+
+  assert.ok(normal.jumpArc && boosted.jumpArc);
+  assert.ok(boosted.jumpArc.peakHeight > normal.jumpArc.peakHeight * 1.5);
+  assert.ok(boosted.jumpBoostTimer < 9.0);
+});
+
+test('activateIronManFlight soars smoothly like Iron Man for 5 seconds and lands grounded on a solid platform', () => {
+  const course = buildCourse(4242);
+  const state = createInitialPlayerState(course);
+  activateIronManFlight(state, 5.0);
+
+  assert.equal(state.flyTimer, 5.0);
+  assert.ok(state.flyState !== null);
+  assert.equal(state.grounded, false);
+
+  let t = 0;
+  const dt = 0.02;
+  let maxFlyY = state.y;
+  let sawLanding = false;
+  for (let i = 0; i < 260; i++) {
+    t += dt;
+    const evs = stepPlayerPhysics(state, course, { jumpJustPressed: false }, t, dt);
+    maxFlyY = Math.max(maxFlyY, state.y);
+    streamCourseWindow(course, state.currentPlatformIndex, state.checkpointPlatformIndex, 18, 4);
+    if (evs.some((e) => e.type === 'land') && state.flyState === null) {
+      sawLanding = true;
+      break;
+    }
+  }
+
+  assert.equal(sawLanding, true);
+  assert.equal(state.flyTimer, 0);
+  assert.equal(state.flyState, null);
+  assert.equal(state.grounded, true);
+  assert.equal(state.falls, 0);
+  assert.ok(state.currentPlatformIndex >= 6, `Expected flight to cross >= 6 platforms, reached ${state.currentPlatformIndex}`);
+  assert.ok(maxFlyY > 4.0, `Expected high aerial Iron Man altitude, maxY=${maxFlyY}`);
+});
+
+test('selectJumpTargetSeq skips 1-2 platforms ahead with JumpBoost and stops cleanly at ladders', () => {
+  const course = buildCourse(4242);
+  const state = createInitialPlayerState(course);
+  state.jumpBoostTimer = 9.0;
+
+  // Stage 1 has a ladder at seq 3 -> JumpBoost stops cleanly at ladder seq 3 (skipping seq 1 & 2!)
+  assert.equal(selectJumpTargetSeq(state, course, false), 3);
+
+  // On open flat stages without a ladder/checkpoint in range, JumpBoost skips 2 platforms (+3)
+  state.currentPlatformIndex = 6;
+  const target = selectJumpTargetSeq(state, course, false);
+  assert.ok(target >= 7 && target <= 9, `Expected skip target in [7..9], got ${target}`);
+});
+
+test('hoverBoardTimer selects smooth hoverglide trick instead of flip tricks', () => {
+  const course = buildCourse(4242);
+  const state = createInitialPlayerState(course);
+  state.hoverBoardTimer = 10.0;
+
+  stepPlayerPhysics(state, course, { jumpJustPressed: true }, 0, 0.016);
+  assert.ok(state.jumpArc);
+  assert.equal(state.jumpArc.trick, 'hoverglide');
+});
+
+test('player climbs Stage 1 vertical Sky Ladder smoothly to the top deck', () => {
+  const course = buildCourse(4242);
+  const state = createInitialPlayerState(course);
+  state.currentPlatformIndex = 2;
+  const p2 = getPlatformBySeq(course, 2)!;
+  state.x = p2.position.x;
+  state.y = p2.position.y + p2.size.y * 0.5;
+  state.z = p2.position.z;
+  state.grounded = true;
+
+  let sawStart = false;
+  let sawTop = false;
+  let t = 0;
+  stepPlayerPhysics(state, course, { jumpJustPressed: true }, t, 0.016);
+  for (let i = 0; i < 240; i++) {
+    t += 0.016;
+    const evs = stepPlayerPhysics(state, course, { jumpJustPressed: false }, t, 0.016);
+    if (evs.some((e) => e.type === 'ladder-start')) sawStart = true;
+    if (evs.some((e) => e.type === 'ladder-top')) {
+      sawTop = true;
+      break;
+    }
+  }
+
+  assert.equal(sawStart, true);
+  assert.equal(sawTop, true);
+  assert.equal(state.currentPlatformIndex, 3);
+  assert.equal(state.grounded, true);
+});
+
+test('STAGE_THEMES has 30+ unique names and shuffled deck prevents repeats', () => {
+  const names = STAGE_THEMES.map((t) => t.name);
+  assert.ok(names.length >= 30, `Expected >= 30 themes, got ${names.length}`);
+  assert.equal(new Set(names).size, names.length, 'Expected all stage theme names to be unique');
+
+  const course = buildCourse(8888);
+  streamCourseWindow(course, 0, 0, 260, 4);
+  const generated = course.stageNames.slice(1, 31);
+  assert.equal(new Set(generated).size, generated.length, 'First 30 generated stages should not repeat names');
+});

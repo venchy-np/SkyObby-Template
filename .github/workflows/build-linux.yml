@@ -38,10 +38,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             ffmpeg \
             xz-utils \
-            libfuse2 \
             rpm \
             fakeroot \
             dpkg
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || \
+            sudo apt-get install -y --no-install-recommends libfuse2
 
       - name: Install project dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund

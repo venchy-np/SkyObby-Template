@@ -1,8 +1,9 @@
 interface TitleOverlayProps {
   onStart: () => void;
+  onOpenConfig: () => void;
 }
 
-export function TitleOverlay({ onStart }: TitleOverlayProps) {
+export function TitleOverlay({ onStart, onOpenConfig }: TitleOverlayProps) {
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10">
       {/* Upper calm-sky title lockup & single primary CTA */}
@@ -76,7 +77,7 @@ export function TitleOverlay({ onStart }: TitleOverlayProps) {
           <rect x="288" y="96" width="44" height="8" rx="4" fill="#25c95d" />
         </svg>
 
-        <div className="pointer-events-auto mt-5 flex flex-col items-center">
+        <div className="pointer-events-auto mt-5 flex flex-col items-center gap-3">
           <button
             type="button"
             data-start="true"
@@ -84,6 +85,13 @@ export function TitleOverlay({ onStart }: TitleOverlayProps) {
             className="font-display cursor-pointer rounded-2xl border-b-[5px] border-[#b71928] bg-[#f42c3c] px-11 py-3.5 text-2xl font-bold tracking-wide text-white shadow-[0_10px_24px_rgba(18,52,112,0.30)] transition-transform duration-150 hover:scale-[1.03] hover:bg-[#ff3b4a] active:translate-y-0.5 active:border-b-[3px] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-white"
           >
             PLAY
+          </button>
+          <button
+            type="button"
+            onClick={onOpenConfig}
+            className="cursor-pointer rounded-xl bg-[rgba(255,255,255,0.22)] px-5 py-2 text-sm font-bold text-white backdrop-blur-md hover:bg-[rgba(255,255,255,0.32)] transition-colors shadow-sm"
+          >
+            ⚙️ Stream & FFmpeg Settings
           </button>
         </div>
       </div>

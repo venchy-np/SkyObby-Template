@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { FfmpegInfo, RemuxClipRequest, RemuxClipResult } from './ffmpeg';
+import type { StreamConfig, StreamStatusEvent } from './streaming';
 
 export interface DesktopInfo {
   platform: string;
@@ -14,6 +15,15 @@ export interface DesktopAPI {
   getInfo: () => Promise<DesktopInfo>;
   getFfmpegStatus: () => Promise<FfmpegInfo>;
   remuxClip: (req: RemuxClipRequest) => Promise<RemuxClipResult>;
+  loadStreamConfig: () => Promise<StreamConfig>;
+  saveStreamConfig: (config: StreamConfig) => Promise<boolean>;
+  startLivestream: (config: StreamConfig) => Promise<{ ok: boolean; message: string }>;
+  stopLivestream: () => Promise<{ ok: boolean; message: string }>;
+  writeStreamFrame: (frameBytes: Uint8Array) => Promise<boolean>;
+  onStreamStatus: (callback: (status: StreamStatusEvent) => void) => () => void;
+  backupConfig: () => Promise<{ ok: boolean; message: string }>;
+  restoreConfig: () => Promise<{ ok: boolean; message: string; config?: StreamConfig | null }>;
+  openExternal: (url: string) => Promise<boolean>;
   toggleFullscreen: () => Promise<boolean>;
   quit: () => Promise<void>;
 }
@@ -22,6 +32,21 @@ const desktopAPI: DesktopAPI = {
   getInfo: () => ipcRenderer.invoke('desktop:get-info'),
   getFfmpegStatus: () => ipcRenderer.invoke('ffmpeg:get-status'),
   remuxClip: (req) => ipcRenderer.invoke('ffmpeg:remux-clip', req),
+  loadStreamConfig: () => ipcRenderer.invoke('stream:load-config'),
+  saveStreamConfig: (config) => ipcRenderer.invoke('stream:save-config', config),
+  startLivestream: (config) => ipcRenderer.invoke('stream:start', config),
+  stopLivestream: () => ipcRenderer.invoke('stream:stop'),
+  writeStreamFrame: (frameBytes) => ipcRenderer.invoke('stream:write-frame', frameBytes),
+  onStreamStatus: (callback) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: StreamStatusEvent) => {
+      callback(status);
+    };
+    ipcRenderer.on('stream:status', handler);
+    return () => ipcRenderer.removeListener('stream:status', handler);
+  },
+  backupConfig: () => ipcRenderer.invoke('stream:backup-config'),
+  restoreConfig: () => ipcRenderer.invoke('stream:restore-config'),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   toggleFullscreen: () => ipcRenderer.invoke('app:toggle-fullscreen'),
   quit: () => ipcRenderer.invoke('app:quit'),
 };

@@ -53,6 +53,8 @@ test('SoundEngine handles ASMR SFX, music mode, mute toggle, and dispose safely 
   engine.playMeteorIncoming();
   engine.playMeteorImpact();
   engine.playSpeedBoost();
+  engine.playHoverboard();
+  engine.playDroneAttack();
 
   assert.equal(engine.toggleMute(), true);
   assert.equal(engine.isMuted(), true);

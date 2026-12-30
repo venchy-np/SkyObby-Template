@@ -29,54 +29,57 @@ export const OB_COLORS = {
   white: 0xf3f6fc,
   gold: 0xf5ab14,
   bounceLime: 0x1ed85d,
+  teal: 0x14b8a6,
+  indigo: 0x4f46e5,
+  rose: 0xe11d48,
 } as const;
 
-interface StageTheme {
+export interface StageTheme {
   name: string;
   colors: number[];
 }
 
-const STAGE_THEMES: StageTheme[] = [
-  {
-    name: 'Azure Curve',
-    colors: [OB_COLORS.blue, OB_COLORS.blueBright, OB_COLORS.sky],
-  },
-  {
-    name: 'Rainbow Ribbon',
-    colors: [
-      OB_COLORS.red,
-      OB_COLORS.orange,
-      OB_COLORS.yellow,
-      OB_COLORS.green,
-      OB_COLORS.cyan,
-      OB_COLORS.blue,
-      OB_COLORS.purple,
-    ],
-  },
-  {
-    name: 'Mint Breeze',
-    colors: [OB_COLORS.mint, OB_COLORS.cyan, OB_COLORS.sky, OB_COLORS.green],
-  },
-  {
-    name: 'Pastel Pulse',
-    colors: [OB_COLORS.pink, OB_COLORS.lavender, OB_COLORS.peach, OB_COLORS.lemon],
-  },
-  {
-    name: 'Sunset Bounce',
-    colors: [OB_COLORS.coral, OB_COLORS.orange, OB_COLORS.gold, OB_COLORS.magenta],
-  },
-  {
-    name: 'Berry Cascade',
-    colors: [OB_COLORS.purple, OB_COLORS.magenta, OB_COLORS.cyan, OB_COLORS.blueBright],
-  },
-  {
-    name: 'Cloud Meadow',
-    colors: [OB_COLORS.green, OB_COLORS.mint, OB_COLORS.lemon, OB_COLORS.sky],
-  },
-  {
-    name: 'Candy Steps',
-    colors: [OB_COLORS.coral, OB_COLORS.peach, OB_COLORS.lavender, OB_COLORS.sky],
-  },
+/**
+ * 36 distinct themed Sky Obby stage names drawn from a shuffled deck
+ * so names stay fresh and never repeat back-to-back.
+ */
+export const STAGE_THEMES: ReadonlyArray<StageTheme> = [
+  { name: 'Azure Curve', colors: [OB_COLORS.blue, OB_COLORS.blueBright, OB_COLORS.sky] },
+  { name: 'Rainbow Ribbon', colors: [OB_COLORS.red, OB_COLORS.orange, OB_COLORS.yellow, OB_COLORS.green, OB_COLORS.cyan, OB_COLORS.blue, OB_COLORS.purple] },
+  { name: 'Mint Breeze', colors: [OB_COLORS.mint, OB_COLORS.cyan, OB_COLORS.sky, OB_COLORS.green] },
+  { name: 'Pastel Pulse', colors: [OB_COLORS.pink, OB_COLORS.lavender, OB_COLORS.peach, OB_COLORS.lemon] },
+  { name: 'Sunset Bounce', colors: [OB_COLORS.coral, OB_COLORS.orange, OB_COLORS.gold, OB_COLORS.magenta] },
+  { name: 'Berry Cascade', colors: [OB_COLORS.purple, OB_COLORS.magenta, OB_COLORS.cyan, OB_COLORS.blueBright] },
+  { name: 'Cloud Meadow', colors: [OB_COLORS.green, OB_COLORS.mint, OB_COLORS.lemon, OB_COLORS.sky] },
+  { name: 'Candy Steps', colors: [OB_COLORS.coral, OB_COLORS.peach, OB_COLORS.lavender, OB_COLORS.sky] },
+  { name: 'Solaris Spire', colors: [OB_COLORS.gold, OB_COLORS.orange, OB_COLORS.lemon, OB_COLORS.coral] },
+  { name: 'Crystal Peak', colors: [OB_COLORS.sky, OB_COLORS.cyan, OB_COLORS.white, OB_COLORS.blueBright] },
+  { name: 'Neon Drift', colors: [OB_COLORS.magenta, OB_COLORS.cyan, OB_COLORS.indigo, OB_COLORS.pink] },
+  { name: 'Coral Reefway', colors: [OB_COLORS.coral, OB_COLORS.teal, OB_COLORS.peach, OB_COLORS.sky] },
+  { name: 'Starlight Steps', colors: [OB_COLORS.indigo, OB_COLORS.lavender, OB_COLORS.lemon, OB_COLORS.sky] },
+  { name: 'Velvet Horizon', colors: [OB_COLORS.purple, OB_COLORS.rose, OB_COLORS.magenta, OB_COLORS.peach] },
+  { name: 'Frostbite Arch', colors: [OB_COLORS.cyan, OB_COLORS.sky, OB_COLORS.blue, OB_COLORS.lavender] },
+  { name: 'Mango Skyline', colors: [OB_COLORS.orange, OB_COLORS.gold, OB_COLORS.peach, OB_COLORS.yellow] },
+  { name: 'Prism Walkway', colors: [OB_COLORS.red, OB_COLORS.pink, OB_COLORS.sky, OB_COLORS.mint, OB_COLORS.yellow] },
+  { name: 'Thunder Climb', colors: [OB_COLORS.indigo, OB_COLORS.blue, OB_COLORS.yellow, OB_COLORS.cyan] },
+  { name: 'Cotton Candy Way', colors: [OB_COLORS.pink, OB_COLORS.sky, OB_COLORS.lavender, OB_COLORS.white] },
+  { name: 'Emerald Ascent', colors: [OB_COLORS.green, OB_COLORS.mint, OB_COLORS.teal, OB_COLORS.bounceLime] },
+  { name: 'Sapphire Bridge', colors: [OB_COLORS.blue, OB_COLORS.indigo, OB_COLORS.sky, OB_COLORS.cyan] },
+  { name: 'Aurora Run', colors: [OB_COLORS.mint, OB_COLORS.teal, OB_COLORS.lavender, OB_COLORS.cyan] },
+  { name: 'Peach Paradise', colors: [OB_COLORS.peach, OB_COLORS.coral, OB_COLORS.pink, OB_COLORS.lemon] },
+  { name: 'Lemon Twist', colors: [OB_COLORS.lemon, OB_COLORS.yellow, OB_COLORS.bounceLime, OB_COLORS.sky] },
+  { name: 'Cobalt Canyon', colors: [OB_COLORS.blueBright, OB_COLORS.indigo, OB_COLORS.cyan, OB_COLORS.teal] },
+  { name: 'Bubblegum Blvd', colors: [OB_COLORS.pink, OB_COLORS.magenta, OB_COLORS.coral, OB_COLORS.sky] },
+  { name: 'Cosmic Stairs', colors: [OB_COLORS.indigo, OB_COLORS.purple, OB_COLORS.magenta, OB_COLORS.cyan] },
+  { name: 'Lavender Leap', colors: [OB_COLORS.lavender, OB_COLORS.purple, OB_COLORS.pink, OB_COLORS.sky] },
+  { name: 'Citrus Circuit', colors: [OB_COLORS.orange, OB_COLORS.lemon, OB_COLORS.green, OB_COLORS.peach] },
+  { name: 'Turbo Terrace', colors: [OB_COLORS.cyan, OB_COLORS.blueBright, OB_COLORS.bounceLime, OB_COLORS.gold] },
+  { name: 'Skyline Citadel', colors: [OB_COLORS.sky, OB_COLORS.grayTower, OB_COLORS.blueBright, OB_COLORS.gold] },
+  { name: 'Glacier Glide', colors: [OB_COLORS.sky, OB_COLORS.cyan, OB_COLORS.teal, OB_COLORS.white] },
+  { name: 'Ruby Ridge', colors: [OB_COLORS.red, OB_COLORS.rose, OB_COLORS.coral, OB_COLORS.orange] },
+  { name: 'Honeycomb Rise', colors: [OB_COLORS.gold, OB_COLORS.yellow, OB_COLORS.orange, OB_COLORS.peach] },
+  { name: 'Tropic Canopy', colors: [OB_COLORS.green, OB_COLORS.mint, OB_COLORS.gold, OB_COLORS.coral] },
+  { name: 'Horizon Vault', colors: [OB_COLORS.blue, OB_COLORS.sky, OB_COLORS.purple, OB_COLORS.magenta] },
 ];
 
 function nextRand(gen: StreamGeneratorState): number {
@@ -91,6 +94,22 @@ function randRange(gen: StreamGeneratorState, min: number, max: number): number 
 
 function randInt(gen: StreamGeneratorState, min: number, maxInclusive: number): number {
   return Math.floor(randRange(gen, min, maxInclusive + 0.999));
+}
+
+function drawNextTheme(gen: StreamGeneratorState): StageTheme {
+  if (!gen.themeDeck || gen.themeDeck.length === 0) {
+    // Refill and Fisher-Yates shuffle every stage theme index
+    const deck = STAGE_THEMES.map((_, i) => i);
+    for (let i = deck.length - 1; i > 0; i--) {
+      const j = randInt(gen, 0, i);
+      const tmp = deck[i];
+      deck[i] = deck[j];
+      deck[j] = tmp;
+    }
+    gen.themeDeck = deck;
+  }
+  const idx = gen.themeDeck.pop() ?? 0;
+  return STAGE_THEMES[idx];
 }
 
 export function getPlatformBySeq(
@@ -127,39 +146,98 @@ function appendRandomStageSegment(
 ): void {
   const gen = course.generator;
   const stageNum = gen.nextStage;
-  const theme = STAGE_THEMES[randInt(gen, 0, STAGE_THEMES.length - 1)];
+  const theme = drawNextTheme(gen);
   const stageName = theme.name;
   course.stageNames[stageNum - 1] = stageName;
 
   // Choose stage turn bias (left sweep, right sweep, or gentle S-weave)
   const sweepDir = nextRand(gen) < 0.5 ? -1 : 1;
-  const isSCurve = nextRand(gen) < 0.4;
+  const isSCurve = nextRand(gen) < 0.42;
   const stepCount = randInt(gen, 7, 10);
 
-  // Pick 1-2 special obstacle events inside this random stage
+  // Pick varied obstacle slots inside this stage
   const bounceSlot = stageNum >= 2 && nextRand(gen) < 0.65 ? randInt(gen, 1, stepCount - 3) : -1;
+  const ladderSlot =
+    stageNum >= 2 && nextRand(gen) < 0.58
+      ? randInt(gen, 2, stepCount - 2)
+      : -1;
   const blinkSlot =
-    stageNum >= 2 && nextRand(gen) < 0.7
+    stageNum >= 2 && nextRand(gen) < 0.65
       ? randInt(gen, 1, Math.max(1, stepCount - 3))
       : -1;
-  const movingSlot = stageNum >= 2 && nextRand(gen) < 0.75 ? randInt(gen, 2, stepCount - 2) : -1;
+  const movingSlot = stageNum >= 2 && nextRand(gen) < 0.7 ? randInt(gen, 2, stepCount - 2) : -1;
   const towerSlot = stageNum >= 2 && nextRand(gen) < 0.35 ? randInt(gen, 2, stepCount - 2) : -1;
 
   for (let i = 0; i < stepCount; i++) {
     const seq = gen.nextSeqIndex++;
     const localTurn = isSCurve
       ? Math.sin((i / stepCount) * Math.PI * 2) * 0.16 * sweepDir
-      : sweepDir * randRange(gen, 0.04, 0.16);
+      : sweepDir * randRange(gen, 0.04, 0.15);
 
     const prevWasBounce = i > 0 && i - 1 === bounceSlot;
-    const dist = prevWasBounce ? randRange(gen, 7.6, 8.8) : randRange(gen, 5.8, 7.4);
-    const dy = prevWasBounce
-      ? randRange(gen, 3.0, 3.8)
-      : randRange(gen, -0.35, 0.65);
+    const prevWasLadder = i > 0 && i - 1 === ladderSlot;
+    const isLadder = i === ladderSlot && !prevWasBounce && !prevWasLadder;
 
-    advanceCursor(gen, dist, dy, localTurn);
+    const dist = isLadder
+      ? randRange(gen, 5.2, 5.9)
+      : prevWasBounce
+        ? randRange(gen, 7.6, 8.8)
+        : randRange(gen, 5.8, 7.2);
+    const dy = isLadder
+      ? randRange(gen, 4.4, 5.6)
+      : prevWasBounce
+        ? randRange(gen, 3.0, 3.8)
+        : randRange(gen, -0.32, 0.62);
+
+    const prevCursorY = gen.cursorY;
+    advanceCursor(gen, dist, dy, isLadder ? 0 : localTurn);
 
     const color = theme.colors[i % theme.colors.length];
+
+    // Special 0: Climbable Vertical Sky Ladder!
+    if (isLadder) {
+      const platH = Math.max(4.6, dy + 0.78);
+      const platSize = { x: 4.6, y: platH, z: 4.6 };
+      const topY = gen.cursorY + 0.39; // Align top deck with climbing height
+      const centerY = topY - platH * 0.5;
+      const bottomY = prevCursorY + 0.37;
+
+      const fx = -Math.sin(gen.headingYaw);
+      const fz = -Math.cos(gen.headingYaw);
+      // Ladder mounts flush against the approaching front face of the tall platform
+      const frontDist = platSize.z * 0.5;
+      const footX = gen.cursorX - fx * (frontDist + 0.34);
+      const footZ = gen.cursorZ - fz * (frontDist + 0.34);
+      const rungCount = Math.max(6, Math.round((topY - bottomY) / 0.58));
+
+      const def: PlatformDef = {
+        id: `inf-p-${seq}`,
+        seqIndex: seq,
+        stage: stageNum,
+        stageName,
+        kind: 'ladder',
+        position: { x: gen.cursorX, y: centerY, z: gen.cursorZ },
+        size: platSize,
+        color,
+        accentColor: OB_COLORS.gold,
+        ladder: {
+          bottomY,
+          topY,
+          footX,
+          footZ,
+          exitX: gen.cursorX,
+          exitZ: gen.cursorZ,
+          facingYaw: gen.headingYaw,
+          width: 1.05,
+          rungCount,
+        },
+      };
+      // Keep cursorY aligned with top surface minus half standard tile thickness
+      gen.cursorY = topY - 0.37;
+      course.platforms.push(def);
+      addedPlatforms.push(def);
+      continue;
+    }
 
     // Special 1: Lime corkscrew bounce pad
     if (i === bounceSlot) {
@@ -180,7 +258,7 @@ function appendRandomStageSegment(
     }
 
     // Special 2: Synchronized forward-wave blinking tiles (2 consecutive tiles)
-    if (i === blinkSlot && !prevWasBounce && i + 1 < stepCount) {
+    if (i === blinkSlot && !prevWasBounce && i + 1 < stepCount && i + 1 !== ladderSlot) {
       const def: PlatformDef = {
         id: `inf-p-${seq}`,
         seqIndex: seq,
@@ -190,13 +268,13 @@ function appendRandomStageSegment(
         position: { x: gen.cursorX, y: gen.cursorY, z: gen.cursorZ },
         size: { x: 4.0, y: 0.72, z: 4.0 },
         color: OB_COLORS.orange,
-        blink: { period: 4.0, phase: 0.0, solidRatio: 0.7 },
+        blink: { period: 4.2, phase: 0.0, solidRatio: 0.72 },
       };
       course.platforms.push(def);
       addedPlatforms.push(def);
       continue;
     }
-    if (i === blinkSlot + 1 && blinkSlot >= 0) {
+    if (i === blinkSlot + 1 && blinkSlot >= 0 && blinkSlot + 1 !== ladderSlot) {
       const def: PlatformDef = {
         id: `inf-p-${seq}`,
         seqIndex: seq,
@@ -206,7 +284,7 @@ function appendRandomStageSegment(
         position: { x: gen.cursorX, y: gen.cursorY, z: gen.cursorZ },
         size: { x: 4.0, y: 0.72, z: 4.0 },
         color: OB_COLORS.yellow,
-        blink: { period: 4.0, phase: 3.3, solidRatio: 0.7 },
+        blink: { period: 4.2, phase: 3.4, solidRatio: 0.72 },
       };
       course.platforms.push(def);
       addedPlatforms.push(def);
@@ -229,12 +307,12 @@ function appendRandomStageSegment(
         stageName,
         kind: 'moving',
         position: { x: gen.cursorX, y: gen.cursorY, z: gen.cursorZ },
-        size: { x: 4.4, y: 0.76, z: 4.4 },
+        size: { x: 4.5, y: 0.76, z: 4.5 },
         color: axis === 'y' ? OB_COLORS.gold : OB_COLORS.mint,
         moving: {
           axis,
-          amplitude: axis === 'y' ? randRange(gen, 1.4, 1.8) : randRange(gen, 2.8, 3.4),
-          speed: randRange(gen, 1.15, 1.45),
+          amplitude: axis === 'y' ? randRange(gen, 1.3, 1.7) : randRange(gen, 2.5, 3.2),
+          speed: randRange(gen, 1.1, 1.4),
           phase: randRange(gen, 0, Math.PI * 2),
         },
       };
@@ -244,8 +322,8 @@ function appendRandomStageSegment(
     }
 
     // Standard tactile ASMR platform (wider landing pad right after bounce!)
-    const sizeW = prevWasBounce ? 5.0 : randRange(gen, 3.2, 4.3);
-    const sizeD = prevWasBounce ? 5.0 : randRange(gen, 3.1, 4.2);
+    const sizeW = prevWasBounce ? 5.1 : randRange(gen, 3.3, 4.4);
+    const sizeD = prevWasBounce ? 5.1 : randRange(gen, 3.2, 4.3);
     const isTowerFloor = i === towerSlot && !prevWasBounce;
 
     const def: PlatformDef = {
@@ -266,7 +344,6 @@ function appendRandomStageSegment(
     addedPlatforms.push(def);
 
     if (isTowerFloor) {
-      // Align window tower cleanly along local travel direction
       const platTopY = gen.cursorY + 0.45;
       const towerProp: PropDef = {
         id: `inf-tower-${seq}`,
@@ -285,9 +362,9 @@ function appendRandomStageSegment(
   // Stage-ending Checkpoint Monument
   const cpSeq = gen.nextSeqIndex++;
   const cpIdx = gen.nextCheckpointIndex++;
-  advanceCursor(gen, 7.6, -0.15, 0);
+  advanceCursor(gen, 7.4, -0.1, 0);
 
-  const nextThemeHint = STAGE_THEMES[randInt(gen, 0, STAGE_THEMES.length - 1)].name;
+  const nextThemeHint = STAGE_THEMES[gen.themeDeck[gen.themeDeck.length - 1] ?? 0]?.name ?? 'Sky Horizon';
   const cpDef: PlatformDef = {
     id: `cp-${cpIdx}`,
     seqIndex: cpSeq,
@@ -315,10 +392,6 @@ export interface StreamUpdateResult {
   removedPropIds: string[];
 }
 
-/**
- * Generates platforms ahead of the player and prunes crossed platforms/props behind
- * so memory, draw calls, and scene nodes stay tiny and constant across an infinite run.
- */
 export function streamCourseWindow(
   course: CourseDef,
   currentSeq: number,
@@ -335,12 +408,10 @@ export function streamCourseWindow(
     return { addedPlatforms, addedProps, removedPlatformIds, removedPropIds };
   }
 
-  // 1. Generate new random stages ahead until buffer >= aheadCount
   while (course.generator.nextSeqIndex - 1 - currentSeq < aheadCount) {
     appendRandomStageSegment(course, addedPlatforms, addedProps);
   }
 
-  // 2. Remove crossed platforms behind active checkpoint & trailing window
   const safeTailSeq = Math.max(0, Math.min(checkpointSeq, currentSeq - behindKeep));
   if (safeTailSeq > course.startSeqIndex) {
     let removeCount = 0;
@@ -356,7 +427,6 @@ export function streamCourseWindow(
       course.startSeqIndex = course.platforms[0].seqIndex;
     }
 
-    // Remove props attached to pruned platforms
     for (let i = course.props.length - 1; i >= 0; i--) {
       if (course.props[i].seqAnchor < safeTailSeq) {
         removedPropIds.push(course.props[i].id);
@@ -394,8 +464,8 @@ export function buildCourse(seed?: number): CourseDef {
       stage: 1,
       stageName: 'Crimson Start',
       kind: 'static',
-      position: { x: 0, y: 0.0, z: -7.4 },
-      size: { x: 5.0, y: 0.82, z: 4.1 },
+      position: { x: 0, y: 0.0, z: -7.0 },
+      size: { x: 5.0, y: 0.82, z: 4.2 },
       color: OB_COLORS.red,
     },
     {
@@ -404,19 +474,32 @@ export function buildCourse(seed?: number): CourseDef {
       stage: 1,
       stageName: 'Crimson Start',
       kind: 'static',
-      position: { x: 0, y: 0.45, z: -13.7 },
-      size: { x: 5.0, y: 0.82, z: 4.1 },
+      position: { x: 0, y: 0.45, z: -13.2 },
+      size: { x: 5.0, y: 0.82, z: 4.2 },
       color: OB_COLORS.red,
     },
+    // Early visible Sky Ladder right in Stage 1 so players immediately experience ladders!
     {
-      id: 's1-r3',
+      id: 's1-ladder',
       seqIndex: 3,
       stage: 1,
       stageName: 'Crimson Start',
-      kind: 'static',
-      position: { x: 0, y: 0.9, z: -20.0 },
-      size: { x: 5.0, y: 0.82, z: 4.1 },
-      color: OB_COLORS.red,
+      kind: 'ladder',
+      position: { x: 0, y: 3.15, z: -18.8 },
+      size: { x: 5.0, y: 5.2, z: 4.4 },
+      color: OB_COLORS.coral,
+      accentColor: OB_COLORS.gold,
+      ladder: {
+        bottomY: 0.86,
+        topY: 5.75,
+        footX: 0,
+        footZ: -16.26,
+        exitX: 0,
+        exitZ: -18.8,
+        facingYaw: 0,
+        width: 1.08,
+        rungCount: 8,
+      },
     },
     {
       id: 's1-r4',
@@ -424,18 +507,18 @@ export function buildCourse(seed?: number): CourseDef {
       stage: 1,
       stageName: 'Crimson Start',
       kind: 'static',
-      position: { x: 0, y: 1.35, z: -26.3 },
-      size: { x: 5.0, y: 0.82, z: 4.1 },
+      position: { x: 0, y: 5.85, z: -25.4 },
+      size: { x: 5.0, y: 0.82, z: 4.2 },
       color: OB_COLORS.red,
     },
     {
       id: 'cp-1',
       seqIndex: 5,
       stage: 2,
-      stageName: 'Sky Stream',
+      stageName: 'Azure Curve',
       kind: 'checkpoint',
       checkpointIndex: 1,
-      position: { x: 0, y: 1.0, z: -34.2 },
+      position: { x: 0, y: 5.5, z: -33.2 },
       size: { x: 9.6, y: 2.2, z: 8.2 },
       color: OB_COLORS.grayDeck,
       portalYaw: 0,
@@ -456,15 +539,15 @@ export function buildCourse(seed?: number): CourseDef {
       nextStage: 2,
       nextCheckpointIndex: 2,
       cursorX: 0,
-      cursorY: 1.35,
-      cursorZ: -34.2,
+      cursorY: 5.85,
+      cursorZ: -33.2,
       headingYaw: 0,
       rngSeed: initialSeed,
+      themeDeck: [],
     },
     killY: -16.5,
   };
 
-  // Pre-populate the opening horizon well past the sky mist so streaming is seamless
   streamCourseWindow(course, 0, 0, 18, 4);
 
   return course;

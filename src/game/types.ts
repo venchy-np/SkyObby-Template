@@ -6,6 +6,7 @@ export type PlatformKind =
   | 'moving'
   | 'blink'
   | 'bounce'
+  | 'ladder'
   | 'finish';
 
 export type PropKind =
@@ -14,15 +15,35 @@ export type PropKind =
   | 'side-pillar'
   | 'cloud-beacon';
 
-export type JumpTrick = 'stride' | 'frontflip' | 'spin360' | 'corkscrew';
+export type JumpTrick =
+  | 'stride'
+  | 'frontflip'
+  | 'spin360'
+  | 'corkscrew'
+  | 'hoverglide'
+  | 'superleap';
 
-export type RedeemKind = 'tnt' | 'meteor' | 'speedboost';
+export type RedeemKind =
+  | 'tnt'
+  | 'meteor'
+  | 'speedboost'
+  | 'hoverboard'
+  | 'drone'
+  | 'jumpboost'
+  | 'shield'
+  | 'fly';
 
 export interface RedeemToast {
   id: number;
   kind: RedeemKind;
   username: string;
   label: string;
+}
+
+export interface MostActiveUser {
+  username: string;
+  count: number;
+  avatarUrl?: string;
 }
 
 export interface Vec3 {
@@ -42,6 +63,51 @@ export interface BlinkSpec {
   period: number; // full cycle duration in seconds
   phase: number; // offset in seconds
   solidRatio: number; // fraction of cycle where tile is solid (warning happens near end)
+}
+
+export interface LadderSpec {
+  bottomY: number;
+  topY: number;
+  /** World-space bottom point where avatar grabs the ladder */
+  footX: number;
+  footZ: number;
+  /** World-space point on top deck where avatar vaults onto the platform */
+  exitX: number;
+  exitZ: number;
+  /** Facing yaw while climbing (avatar faces into the ladder wall) */
+  facingYaw: number;
+  width: number;
+  rungCount: number;
+}
+
+export interface LadderClimbState {
+  platformId: string;
+  targetPlatformIndex: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  topY: number;
+  exitX: number;
+  exitZ: number;
+  facingYaw: number;
+  elapsed: number;
+  duration: number;
+  /** 0..0.78 climbing vertically, 0.78..1.0 smooth vault onto top deck */
+  phase: 'climb' | 'vault';
+}
+
+export interface FlyState {
+  elapsed: number;
+  duration: number;
+  cruiseAltOffset: number;
+  bankAngle: number;
+  landingSeq: number | null;
+  landingStartX: number;
+  landingStartY: number;
+  landingStartZ: number;
+  landingTargetX: number;
+  landingTargetY: number;
+  landingTargetZ: number;
 }
 
 export interface SpinnerHazard {
@@ -67,6 +133,7 @@ export interface PlatformDef {
   accentColor?: number;
   moving?: MovingSpec;
   blink?: BlinkSpec;
+  ladder?: LadderSpec;
   bounceVelocity?: number;
   checkpointIndex?: number; // 0 = spawn, 1..N = checkpoints
   portalYaw?: number; // radians, rotation around Y for checkpoint gate
@@ -93,6 +160,7 @@ export interface StreamGeneratorState {
   cursorZ: number;
   headingYaw: number; // radians, 0 = -Z, +PI/2 = -X
   rngSeed: number;
+  themeDeck: number[]; // Shuffled indices into STAGE_THEMES so names don't repeat
 }
 
 export interface CourseDef {
@@ -119,6 +187,7 @@ export interface JumpArc {
   peakHeight: number;
   trick: JumpTrick;
   isBounce: boolean;
+  platformsSkipped: number;
 }
 
 export interface PlayerState {
@@ -133,6 +202,8 @@ export interface PlayerState {
   groundPlatformId: string | null;
   currentPlatformIndex: number; // Global seqIndex
   jumpArc: JumpArc | null;
+  ladderClimb: LadderClimbState | null;
+  flyState: FlyState | null;
   jumpCount: number;
   jumpBufferTimer: number;
   checkpointIndex: number;
@@ -153,14 +224,25 @@ export interface PlayerState {
   lastEvent: PhysicsEvent | null;
   hitInvulnTimer: number;
   speedBoostTimer: number;
+  hoverBoardTimer: number;
+  jumpBoostTimer: number;
+  shieldTimer: number;
+  flyTimer: number;
   tumbleTimer: number;
+  deathTimer: number;
+  deathDuration: number;
+  deathCause: 'fall' | 'blast' | null;
+  respawnFlashTimer: number;
 }
 
 export type PhysicsEventType =
   | 'jump'
   | 'land'
   | 'bounce'
+  | 'ladder-start'
+  | 'ladder-top'
   | 'checkpoint'
+  | 'death'
   | 'respawn'
   | 'finish';
 
@@ -170,6 +252,8 @@ export interface PhysicsEvent {
   label?: string;
   intensity?: number;
   trick?: JumpTrick;
+  cause?: 'fall' | 'blast';
+  platformsSkipped?: number;
   platformId?: string;
   x: number;
   y: number;
@@ -192,7 +276,15 @@ export interface HudSnapshot {
   muted: boolean;
   checkpointToast: { id: number; stage: number; name: string } | null;
   activeRedeemToast: RedeemToast | null;
+  mostActiveUser: MostActiveUser | null;
   speedBoostRemaining: number;
+  hoverBoardRemaining: number;
+  jumpBoostRemaining: number;
+  shieldRemaining: number;
+  flyRemaining: number;
+  activeEventRemaining: number;
+  eventCooldownRemaining: number;
+  exclusiveEventLocked: boolean;
 }
 
 export const PHYSICS = {
@@ -203,5 +295,5 @@ export const PHYSICS = {
   MAX_FALL_SPEED: 38,
   JUMP_BUFFER_TIME: 0.16,
   MAX_DT: 0.05,
-  TURN_RATE: 14,
+  TURN_RATE: 15,
 } as const;

@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ActiveUserTracker } from './activeUsers';
 import { SoundEngine } from './audio';
 import { AvatarRig, createAvatarRig, updateAvatarAnimation } from './character';
 import { buildCourse, streamCourseWindow } from './course';
 import {
+  activateIronManFlight,
   applyBlastKnockback,
   computeCameraAim,
   createInitialPlayerState,
@@ -12,7 +14,15 @@ import {
   shouldAutoJump,
   stepPlayerPhysics,
 } from './physics';
-import { REDEEM_META, computeTntDropTarget, parseLiveChatCommand } from './redeems';
+import {
+  FLY_DURATION_SECONDS,
+  REDEEM_META,
+  canTriggerRedeem,
+  computeDropTargetAhead,
+  computeTntDropTarget,
+  hasActiveExclusiveEvent,
+  parseLiveChatCommand,
+} from './redeems';
 import { RibbonTrail } from './ribbon';
 import {
   createBouncePadTexture,
@@ -104,18 +114,55 @@ interface FallingRedeemRuntime {
   group: THREE.Group;
   mainMesh: THREE.Mesh;
   flashMesh?: THREE.Mesh;
+  tailMesh?: THREE.Mesh;
+  warningRing?: THREE.Mesh;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
+  targetX: number;
   targetY: number;
+  targetZ: number;
+  flightElapsed: number;
+  flightDuration: number;
   fuseTimer: number;
   fuseMax: number;
   bounced: boolean;
   phase: 'falling' | 'fusing';
   trailAccum: number;
+  ownedDisposables: Array<{ dispose: () => void }>;
+}
+
+interface DroneRuntime {
+  group: THREE.Group;
+  fuselage: THREE.Mesh;
+  rotors: THREE.Mesh[];
+  laserBeam: THREE.Mesh;
+  laserMat: THREE.MeshBasicMaterial;
+  targetRing: THREE.Mesh;
+  targetRingMat: THREE.MeshBasicMaterial;
+  phase: 'swoop' | 'aim' | 'fire' | 'escape';
+  timer: number;
+  recoil: number;
+  startX: number;
+  startY: number;
+  startZ: number;
+  hoverX: number;
+  hoverY: number;
+  hoverZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  ownedDisposables: Array<{ dispose: () => void }>;
+  missile?: {
+    mesh: THREE.Mesh;
+    x: number;
+    y: number;
+    z: number;
+    vy: number;
+  };
 }
 
 const PARTICLE_POOL_SIZE = 96;
@@ -223,6 +270,16 @@ export class ObbyEngine {
   private redeemCounter = 0;
   private activeRedeemToast: RedeemToast | null = null;
   private redeemToastTimer = 0;
+  private activeUsers = new ActiveUserTracker();
+  private activeDrones: DroneRuntime[] = [];
+  private hoverboardMesh: THREE.Group | null = null;
+  private hoverFlames: THREE.Mesh[] = [];
+  private shieldMesh: THREE.Group | null = null;
+  private shieldRings: THREE.Mesh[] = [];
+  private flyAttachments: THREE.Object3D[] = [];
+  private flyFlames: THREE.Mesh[] = [];
+  private eventCooldownTimer = 0;
+  private eventCooldownDuration = 3.0;
 
   // Static resource tracking for clean disposal
   private disposables: Array<{ dispose: () => void }> = [];
@@ -416,6 +473,11 @@ export class ObbyEngine {
     this.avatar = createAvatarRig(maxAniso);
     this.avatar.root.position.set(this.player.x, this.player.y, this.player.z);
     this.avatar.root.rotation.y = this.player.yaw;
+    this.hoverboardMesh = this.createHoverboardMesh();
+    this.avatar.root.add(this.hoverboardMesh);
+    this.shieldMesh = this.createShieldMesh();
+    this.avatar.root.add(this.shieldMesh);
+    this.attachIronManFlightRig();
     this.scene.add(this.avatar.root);
 
     // Soft radial contact shadow directly beneath character
@@ -777,6 +839,62 @@ export class ObbyEngine {
       ownedDisposables,
     };
 
+    if (def.kind === 'ladder' && def.ladder) {
+      const lad = def.ladder;
+      const ladderGroup = new THREE.Group();
+      const ladderH = Math.max(2.0, lad.topY - lad.bottomY + 0.35);
+      const railOffsetX = lad.width * 0.5;
+      // Mount flush against the platform's approaching front face
+      const localZ = def.size.z * 0.5 + 0.14;
+      const railMat = new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        roughness: 0.28,
+        metalness: 0.35,
+        emissive: 0x92400e,
+        emissiveIntensity: 0.22,
+      });
+      const rungMat = new THREE.MeshStandardMaterial({
+        color: 0xfef3c7,
+        roughness: 0.32,
+        metalness: 0.2,
+      });
+      const railGeo = new THREE.BoxGeometry(0.14, ladderH, 0.14);
+      const rungGeo = new THREE.CylinderGeometry(0.058, 0.058, lad.width + 0.08, 10);
+      rungGeo.rotateZ(Math.PI * 0.5);
+      const capGeo = new THREE.BoxGeometry(0.22, 0.16, 0.22);
+      ownedDisposables.push(railMat, rungMat, railGeo, rungGeo, capGeo);
+
+      const bottomLocalY = lad.bottomY - def.position.y;
+      const centerLocalY = bottomLocalY + ladderH * 0.5;
+
+      const leftRail = new THREE.Mesh(railGeo, railMat);
+      leftRail.position.set(-railOffsetX, centerLocalY, localZ);
+      leftRail.castShadow = !this.isSoftwareGl;
+      const rightRail = new THREE.Mesh(railGeo, railMat);
+      rightRail.position.set(railOffsetX, centerLocalY, localZ);
+      rightRail.castShadow = !this.isSoftwareGl;
+      ladderGroup.add(leftRail, rightRail);
+
+      // Decorative end caps on top of the ladder rails
+      const leftCap = new THREE.Mesh(capGeo, rungMat);
+      leftCap.position.set(-railOffsetX, bottomLocalY + ladderH + 0.04, localZ);
+      const rightCap = new THREE.Mesh(capGeo, rungMat);
+      rightCap.position.set(railOffsetX, bottomLocalY + ladderH + 0.04, localZ);
+      ladderGroup.add(leftCap, rightCap);
+
+      for (let r = 0; r < lad.rungCount; r++) {
+        const t = (r + 0.6) / (lad.rungCount + 0.2);
+        const rung = new THREE.Mesh(rungGeo, rungMat);
+        rung.position.set(0, bottomLocalY + t * (ladderH - 0.3), localZ);
+        rung.castShadow = !this.isSoftwareGl;
+        ladderGroup.add(rung);
+      }
+
+      ladderGroup.rotation.y = lad.facingYaw;
+      mainMesh.rotation.y = lad.facingYaw;
+      group.add(ladderGroup);
+    }
+
     if (def.kind === 'checkpoint' && (def.checkpointIndex ?? 0) > 0) {
       const portalGroup = new THREE.Group();
       portalGroup.position.set(0, def.size.y * 0.5, 0);
@@ -959,12 +1077,16 @@ export class ObbyEngine {
 
   private bindEvents(): void {
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
     dom.addEventListener('contextmenu', this.handleContextMenu);
     dom.addEventListener('webglcontextlost', this.handleContextLost);
+    dom.addEventListener('webglcontextrestored', this.handleContextRestored);
   }
 
   private handleContextMenu = (e: Event): void => {
@@ -973,6 +1095,10 @@ export class ObbyEngine {
 
   private handleContextLost = (e: Event): void => {
     e.preventDefault();
+  };
+
+  private handleContextRestored = (): void => {
+    this.handleResize();
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
@@ -1009,23 +1135,26 @@ export class ObbyEngine {
   };
 
   private handleVisibilityChange = (): void => {
-    // No held manual input to clear in auto-play mode
+    if (!document.hidden) {
+      this.handleResize();
+    }
   };
 
   private handlePointerDown = (): void => {
     this.sound.unlock();
   };
 
-  private handleResize(): void {
-    const w = Math.max(1, this.container.clientWidth || window.innerWidth);
-    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
+  private handleResize = (): void => {
+    const rect = this.container.getBoundingClientRect();
+    const w = Math.max(1, Math.round(rect.width || this.container.clientWidth || window.innerWidth));
+    const h = Math.max(1, Math.round(rect.height || this.container.clientHeight || window.innerHeight));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
     );
-  }
+  };
 
   public setPhase(phase: GamePhase): void {
     this.phase = phase;
@@ -1038,8 +1167,10 @@ export class ObbyEngine {
   }
 
   public startGame(): void {
-    this.sound.unlock();
-    this.sound.playClick();
+    if (!this.sound.isMuted()) {
+      this.sound.unlock();
+      this.sound.playClick();
+    }
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -1081,17 +1212,68 @@ export class ObbyEngine {
     this.sound.unlock();
   }
 
-  public triggerRedeem(kind: RedeemKind, username = 'example'): void {
+  public getCanvas(): HTMLCanvasElement {
+    return this.renderer.domElement;
+  }
+
+  public renderNow(): void {
     if (this.disposed) return;
-    this.sound.unlock();
-    this.sound.playRedeemPing();
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  public setMuted(muted: boolean): void {
+    this.sound.setMuted(muted);
+    this.emitHud(true);
+  }
+
+  public setEventCooldownDuration(seconds: number): void {
+    this.eventCooldownDuration = Math.max(0.5, Math.min(30, seconds));
+  }
+
+  private isExclusiveEventBusy(): boolean {
+    return hasActiveExclusiveEvent({
+      speedBoostTimer: this.player.speedBoostTimer,
+      hoverBoardTimer: this.player.hoverBoardTimer,
+      jumpBoostTimer: this.player.jumpBoostTimer,
+      flyTimer: this.player.flyTimer,
+      activeHazardCount: this.activeHazards.length,
+      activeDroneCount: this.activeDrones.length,
+    });
+  }
+
+  public triggerRedeem(kind: RedeemKind, username = 'Viewer', avatarUrl?: string): boolean {
+    if (this.disposed) return false;
+    // Always credit the user for typing a valid command
+    const prevLeader = this.activeUsers.getMostActive();
+    const newLeader = this.activeUsers.recordCommand(username, avatarUrl);
+    const leaderChanged =
+      !prevLeader ||
+      prevLeader.username !== newLeader.username ||
+      prevLeader.count !== newLeader.count;
+
+    const busy = this.isExclusiveEventBusy();
+    if (!canTriggerRedeem(kind, { cooldownRemaining: this.eventCooldownTimer, hasActiveExclusiveEvent: busy })) {
+      if (leaderChanged) this.emitHud(true);
+      return false;
+    }
+
+    // Only non-shield exclusive events consume the global event lock / cooldown;
+    // shield can be activated anytime independently!
+    if (kind !== 'shield') {
+      this.eventCooldownTimer = this.eventCooldownDuration;
+    }
+
+    if (!this.sound.isMuted()) {
+      this.sound.unlock();
+      this.sound.playRedeemPing();
+    }
 
     this.redeemCounter += 1;
     const meta = REDEEM_META[kind];
     this.activeRedeemToast = {
       id: this.redeemCounter,
       kind,
-      username,
+      username: username.trim() || 'Viewer',
       label: meta.label,
     };
     this.redeemToastTimer = 4.2;
@@ -1102,22 +1284,46 @@ export class ObbyEngine {
       this.spawnFallingMeteor();
     } else if (kind === 'speedboost') {
       this.player.speedBoostTimer = 8.0;
-      this.sound.playSpeedBoost();
+      if (!this.sound.isMuted()) this.sound.playSpeedBoost();
       this.camFov = Math.max(this.camFov, 63.5);
       this.spawnRipple(this.player.x, this.player.y, this.player.z, 0xffffff, 1.35);
+    } else if (kind === 'hoverboard') {
+      this.player.hoverBoardTimer = 10.0;
+      if (!this.sound.isMuted()) this.sound.playHoverboard();
+      this.camFov = Math.max(this.camFov, 62.0);
+      this.spawnRipple(this.player.x, this.player.y, this.player.z, 0x06b6d4, 1.4);
+    } else if (kind === 'drone') {
+      this.spawnDroneAttack();
+    } else if (kind === 'jumpboost') {
+      this.player.jumpBoostTimer = 9.0;
+      if (!this.sound.isMuted()) this.sound.playJumpBoost();
+      this.spawnRipple(this.player.x, this.player.y, this.player.z, 0x4ade80, 1.45);
+      this.spawnBurst(this.player.x, this.player.y + 0.4, this.player.z, 18, [0x4ade80, 0xbbf7d0, 0xfacc15], 4.8, 5.2);
+    } else if (kind === 'shield') {
+      this.player.shieldTimer = 10.0;
+      if (!this.sound.isMuted()) this.sound.playShieldActivate();
+      this.spawnRipple(this.player.x, this.player.y + 0.8, this.player.z, 0xa78bfa, 1.35);
+      this.spawnBurst(this.player.x, this.player.y + 1.0, this.player.z, 16, [0xa78bfa, 0xc4b5fd, 0x38bdf8], 4.2, 3.8);
+    } else if (kind === 'fly') {
+      activateIronManFlight(this.player, FLY_DURATION_SECONDS);
+      if (!this.sound.isMuted()) this.sound.playFly();
+      this.camFov = Math.max(this.camFov, 64.5);
+      this.spawnRipple(this.player.x, this.player.y + 0.2, this.player.z, 0xf59e0b, 1.55);
+      this.spawnBurst(this.player.x, this.player.y + 0.4, this.player.z, 20, [0xf59e0b, 0x38bdf8, 0xfef08a], 5.2, 5.8);
     }
 
     this.emitHud(true);
+    return true;
   }
 
   /**
-   * Future YouTube Live Chat hook: parses chat commands (!tnt, !meteor, !speed)
-   * and triggers the matching live redeem effect.
+   * YouTube Live Chat hook: parses chat commands (!tnt, !meteor, !speed, !hoverboard, !drone)
+   * and triggers the matching live redeem effect with the author's real display name.
    */
-  public dispatchChatCommand(message: string, username = 'viewer'): RedeemKind | null {
+  public dispatchChatCommand(message: string, username = 'viewer', avatarUrl?: string): RedeemKind | null {
     const kind = parseLiveChatCommand(message);
     if (!kind) return null;
-    this.triggerRedeem(kind, username);
+    this.triggerRedeem(kind, username, avatarUrl);
     return kind;
   }
 
@@ -1141,12 +1347,13 @@ export class ObbyEngine {
 
   private spawnFallingTnt(): void {
     const drop = computeTntDropTarget(this.player, this.course);
-    const tx = drop.x + (Math.random() - 0.5) * 0.25;
-    const tz = drop.z + (Math.random() - 0.5) * 0.25;
+    const tx = drop.x + (Math.random() - 0.5) * 0.22;
+    const tz = drop.z + (Math.random() - 0.5) * 0.22;
     const targetY = this.getTargetLandingY(tx, tz, drop.y);
+    const ownedDisposables: Array<{ dispose: () => void }> = [];
 
     const group = new THREE.Group();
-    const startY = targetY + 6.4;
+    const startY = targetY + 6.6;
     group.position.set(tx, startY, tz);
 
     const mainMesh = new THREE.Mesh(this.sharedTntGeo, this.sharedTntMaterials);
@@ -1154,10 +1361,34 @@ export class ObbyEngine {
     mainMesh.receiveShadow = true;
     group.add(mainMesh);
 
+    // Sparkling fuse wick on top of TNT block
+    const wickGeo = new THREE.CylinderGeometry(0.055, 0.065, 0.34, 6);
+    const wickMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    const wick = new THREE.Mesh(wickGeo, wickMat);
+    wick.position.set(0, 0.72, 0);
+    wick.rotation.z = 0.24;
+    group.add(wick);
+    ownedDisposables.push(wickGeo, wickMat);
+
     const flashMesh = new THREE.Mesh(this.sharedTntGeo, this.sharedTntFlashMat);
-    flashMesh.scale.set(1.025, 1.025, 1.025);
+    flashMesh.scale.set(1.03, 1.03, 1.03);
     flashMesh.visible = false;
     group.add(flashMesh);
+
+    // Crisp pulsing ground warning ring beneath the falling TNT
+    const ringGeo = new THREE.RingGeometry(0.95, 1.28, 28);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xff3b30,
+      transparent: true,
+      opacity: 0.78,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const warningRing = new THREE.Mesh(ringGeo, ringMat);
+    warningRing.rotation.x = -Math.PI * 0.5;
+    warningRing.position.set(tx, targetY + 0.05, tz);
+    this.scene.add(warningRing);
+    ownedDisposables.push(ringGeo, ringMat);
 
     this.scene.add(group);
     this.activeHazards.push({
@@ -1165,33 +1396,52 @@ export class ObbyEngine {
       group,
       mainMesh,
       flashMesh,
+      warningRing,
       x: tx,
       y: startY,
       z: tz,
       vx: 0,
-      vy: -7.2,
+      vy: -7.8,
       vz: 0,
+      targetX: tx,
       targetY,
-      fuseTimer: 0.56,
-      fuseMax: 0.56,
+      targetZ: tz,
+      flightElapsed: 0,
+      flightDuration: 0.85,
+      fuseTimer: 0.58,
+      fuseMax: 0.58,
       bounced: false,
       phase: 'falling',
       trailAccum: 0,
+      ownedDisposables,
     });
   }
 
   private spawnFallingMeteor(): void {
-    const tx = this.player.x;
-    const tz = this.player.z;
+    // Anchor meteor impact slightly IN FRONT of the character so it streaks right into view!
+    const fx = -Math.sin(this.player.yaw);
+    const fz = -Math.cos(this.player.yaw);
+    const drop = computeDropTargetAhead(this.player, this.course, 4.4);
+    const distFromPlayer = Math.hypot(drop.x - this.player.x, drop.z - this.player.z);
+    const clampedDist = Math.max(3.2, Math.min(5.2, distFromPlayer * 0.85));
+    const tx =
+      distFromPlayer > 0.4
+        ? this.player.x + ((drop.x - this.player.x) / distFromPlayer) * clampedDist
+        : this.player.x + fx * 4.2;
+    const tz =
+      distFromPlayer > 0.4
+        ? this.player.z + ((drop.z - this.player.z) / distFromPlayer) * clampedDist
+        : this.player.z + fz * 4.2;
     const targetY = this.getTargetLandingY(tx, tz, this.player.y);
 
     const sinY = Math.sin(this.camYaw);
     const cosY = Math.cos(this.camYaw);
-    // Launch meteor diagonally from upper-right sky inside camera frustum so player sees it streak in!
-    const startX = tx + cosY * 6.5 - sinY * 5.0;
-    const startZ = tz - sinY * 6.5 - cosY * 5.0;
-    const startY = targetY + 9.4;
-    const flightDuration = 0.62;
+    // Enter dramatically from upper-right sky right inside the camera frustum!
+    const startX = tx + cosY * 4.4 - sinY * 2.4;
+    const startZ = tz - sinY * 4.4 - cosY * 2.4;
+    const startY = targetY + 8.4;
+    const flightDuration = 0.66;
+    const ownedDisposables: Array<{ dispose: () => void }> = [];
 
     const group = new THREE.Group();
     group.position.set(startX, startY, startZ);
@@ -1200,68 +1450,658 @@ export class ObbyEngine {
     mainMesh.castShadow = !this.isSoftwareGl;
     group.add(mainMesh);
 
+    // Glowing fiery plasma tail cone trailing behind the meteor velocity vector
+    const tailGeo = new THREE.ConeGeometry(0.95, 3.6, 12, 1, true);
+    const tailMat = new THREE.MeshBasicMaterial({
+      color: 0xff7b00,
+      transparent: true,
+      opacity: 0.62,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const tailMesh = new THREE.Mesh(tailGeo, tailMat);
+    const velVec = new THREE.Vector3(tx - startX, targetY + 0.6 - startY, tz - startZ).normalize();
+    tailMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), velVec);
+    tailMesh.position.copy(velVec).multiplyScalar(-1.85);
+    group.add(tailMesh);
+    ownedDisposables.push(tailGeo, tailMat);
+
+    // Pulsing ground target warning reticle right in front of the player
+    const ringGeo = new THREE.RingGeometry(1.15, 1.52, 32);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xff6a00,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const warningRing = new THREE.Mesh(ringGeo, ringMat);
+    warningRing.rotation.x = -Math.PI * 0.5;
+    warningRing.position.set(tx, targetY + 0.06, tz);
+    this.scene.add(warningRing);
+    ownedDisposables.push(ringGeo, ringMat);
+
     this.scene.add(group);
-    this.sound.playMeteorIncoming();
+    if (!this.sound.isMuted()) this.sound.playMeteorIncoming();
 
     this.activeHazards.push({
       kind: 'meteor',
       group,
       mainMesh,
+      tailMesh,
+      warningRing,
       x: startX,
       y: startY,
       z: startZ,
       vx: (tx - startX) / flightDuration,
       vy: (targetY + 0.65 - startY) / flightDuration,
       vz: (tz - startZ) / flightDuration,
+      targetX: tx,
       targetY,
+      targetZ: tz,
+      flightElapsed: 0,
+      flightDuration,
       fuseTimer: 0,
       fuseMax: 0,
       bounced: false,
       phase: 'falling',
       trailAccum: 0,
+      ownedDisposables,
     });
+  }
+
+  private createHoverboardMesh(): THREE.Group {
+    const group = new THREE.Group();
+    this.hoverFlames = [];
+
+    // Sleek sculpted futuristic hoverboard deck (wider & clearly readable under white sneakers)
+    const deckGeo = new THREE.BoxGeometry(0.92, 0.09, 1.92);
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      roughness: 0.24,
+      metalness: 0.82,
+    });
+    const deck = new THREE.Mesh(deckGeo, deckMat);
+    deck.castShadow = !this.isSoftwareGl;
+    group.add(deck);
+
+    // Tapered nose & tail bumper tips
+    const tipGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.09, 14);
+    const nose = new THREE.Mesh(tipGeo, deckMat);
+    nose.position.set(0, 0, -0.92);
+    nose.scale.set(1, 1, 0.62);
+    group.add(nose);
+    const tail = new THREE.Mesh(tipGeo, deckMat);
+    tail.position.set(0, 0, 0.92);
+    tail.scale.set(1, 1, 0.62);
+    group.add(tail);
+
+    // Vibrant neon cyan deck rim + center racing stripe
+    const edgeGeo = new THREE.BoxGeometry(0.98, 0.048, 1.98);
+    const edgeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const edge = new THREE.Mesh(edgeGeo, edgeMat);
+    edge.position.y = -0.01;
+    group.add(edge);
+
+    const stripeGeo = new THREE.BoxGeometry(0.18, 0.016, 1.72);
+    const stripeMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+    const stripe = new THREE.Mesh(stripeGeo, stripeMat);
+    stripe.position.y = 0.052;
+    group.add(stripe);
+
+    // Dual glowing hover repulsor pads beneath the board
+    const padGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.05, 14);
+    const padMat = new THREE.MeshBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.78,
+    });
+    const frontPad = new THREE.Mesh(padGeo, padMat);
+    frontPad.position.set(0, -0.075, -0.52);
+    const rearPad = new THREE.Mesh(padGeo, padMat);
+    rearPad.position.set(0, -0.075, 0.52);
+    group.add(frontPad, rearPad);
+
+    // Dual rear plasma thrusters + animated flame cones
+    const thrusterGeo = new THREE.CylinderGeometry(0.09, 0.12, 0.28, 10);
+    const thrusterMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.4,
+      metalness: 0.78,
+    });
+    const flameGeo = new THREE.ConeGeometry(0.095, 0.52, 10);
+    flameGeo.rotateX(Math.PI * 0.5);
+    const flameMat = new THREE.MeshBasicMaterial({
+      color: 0x67e8f9,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    for (const sx of [-0.26, 0.26]) {
+      const thruster = new THREE.Mesh(thrusterGeo, thrusterMat);
+      thruster.rotation.x = Math.PI * 0.5;
+      thruster.position.set(sx, -0.05, 0.96);
+      group.add(thruster);
+
+      const flame = new THREE.Mesh(flameGeo, flameMat);
+      flame.position.set(sx, -0.05, 1.32);
+      group.add(flame);
+      this.hoverFlames.push(flame);
+    }
+
+    this.disposables.push(
+      deckGeo,
+      deckMat,
+      tipGeo,
+      edgeGeo,
+      edgeMat,
+      stripeGeo,
+      stripeMat,
+      padGeo,
+      padMat,
+      thrusterGeo,
+      thrusterMat,
+      flameGeo,
+      flameMat,
+    );
+
+    group.position.set(0, 0.1, 0);
+    group.visible = false;
+    return group;
+  }
+
+  private createShieldMesh(): THREE.Group {
+    const group = new THREE.Group();
+    this.shieldRings = [];
+
+    const sphereGeo = new THREE.SphereGeometry(1.42, 22, 16);
+    const sphereMat = new THREE.MeshBasicMaterial({
+      color: 0xa78bfa,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const sphere = new THREE.Mesh(sphereGeo, sphereMat);
+    group.add(sphere);
+
+    const ringGeo1 = new THREE.TorusGeometry(1.45, 0.045, 8, 32);
+    const ringMat1 = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const ring1 = new THREE.Mesh(ringGeo1, ringMat1);
+    ring1.rotation.x = Math.PI * 0.5;
+    group.add(ring1);
+
+    const ringGeo2 = new THREE.TorusGeometry(1.48, 0.036, 8, 32);
+    const ringMat2 = new THREE.MeshBasicMaterial({
+      color: 0xc4b5fd,
+      transparent: true,
+      opacity: 0.58,
+    });
+    const ring2 = new THREE.Mesh(ringGeo2, ringMat2);
+    ring2.rotation.y = Math.PI * 0.4;
+    ring2.rotation.x = 0.45;
+    group.add(ring2);
+
+    this.shieldRings.push(ring1, ring2);
+    this.disposables.push(sphereGeo, sphereMat, ringGeo1, ringMat1, ringGeo2, ringMat2);
+
+    group.position.set(0, 1.05, 0);
+    group.visible = false;
+    return group;
+  }
+
+  private attachIronManFlightRig(): void {
+    this.flyAttachments = [];
+    this.flyFlames = [];
+
+    const armorRed = new THREE.MeshStandardMaterial({
+      color: 0xdc2626,
+      roughness: 0.25,
+      metalness: 0.78,
+    });
+    const armorGold = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.22,
+      metalness: 0.86,
+    });
+    const reactorMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+    const outerFlameMat = new THREE.MeshBasicMaterial({
+      color: 0xf97316,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const innerFlameMat = new THREE.MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.94,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+
+    // Chest Arc Reactor + twin back shoulder jet pack
+    const chestGroup = new THREE.Group();
+    const reactorRingGeo = new THREE.CylinderGeometry(0.16, 0.16, 0.05, 16);
+    reactorRingGeo.rotateX(Math.PI * 0.5);
+    const reactorRing = new THREE.Mesh(reactorRingGeo, armorGold);
+    reactorRing.position.set(0, 1.18, -0.225);
+    chestGroup.add(reactorRing);
+
+    const reactorCoreGeo = new THREE.CylinderGeometry(0.105, 0.105, 0.06, 14);
+    reactorCoreGeo.rotateX(Math.PI * 0.5);
+    const reactorCore = new THREE.Mesh(reactorCoreGeo, reactorMat);
+    reactorCore.position.set(0, 1.18, -0.235);
+    chestGroup.add(reactorCore);
+
+    const backPlateGeo = new THREE.BoxGeometry(0.76, 0.54, 0.12);
+    const backPlate = new THREE.Mesh(backPlateGeo, armorRed);
+    backPlate.position.set(0, 1.2, 0.25);
+    chestGroup.add(backPlate);
+
+    const finGeo = new THREE.BoxGeometry(0.18, 0.42, 0.14);
+    for (const sx of [-0.28, 0.28]) {
+      const pod = new THREE.Mesh(finGeo, armorGold);
+      pod.position.set(sx, 1.22, 0.3);
+      pod.rotation.x = 0.22;
+      chestGroup.add(pod);
+    }
+
+    chestGroup.visible = false;
+    this.avatar.bodyPivot.add(chestGroup);
+    this.flyAttachments.push(chestGroup);
+
+    // Hand palm repulsors + swept-back flame cones
+    const palmOrbGeo = new THREE.SphereGeometry(0.13, 10, 8);
+    const handFlameGeo = new THREE.ConeGeometry(0.11, 0.72, 10);
+    // Point cone tip along -Y (down away from the wrist along arm vector)
+    handFlameGeo.rotateX(Math.PI);
+    handFlameGeo.translate(0, -0.36, 0);
+
+    for (const armPivot of [this.avatar.leftArmPivot, this.avatar.rightArmPivot]) {
+      const palmGroup = new THREE.Group();
+      palmGroup.position.set(0, -0.69, 0);
+      const orb = new THREE.Mesh(palmOrbGeo, reactorMat);
+      const outer = new THREE.Mesh(handFlameGeo, outerFlameMat);
+      const inner = new THREE.Mesh(handFlameGeo, innerFlameMat);
+      inner.scale.set(0.56, 0.75, 0.56);
+      palmGroup.add(orb, outer, inner);
+      palmGroup.visible = false;
+      armPivot.add(palmGroup);
+      this.flyAttachments.push(palmGroup);
+      this.flyFlames.push(outer, inner);
+    }
+
+    // Boot armor cuffs + powerful boot jet thruster cones
+    const bootCuffGeo = new THREE.BoxGeometry(0.45, 0.2, 0.5);
+    const bootFlameGeo = new THREE.ConeGeometry(0.16, 1.15, 10);
+    bootFlameGeo.rotateX(Math.PI);
+    bootFlameGeo.translate(0, -0.57, 0);
+
+    for (const legPivot of [this.avatar.leftLegPivot, this.avatar.rightLegPivot]) {
+      const bootGroup = new THREE.Group();
+      const cuff = new THREE.Mesh(bootCuffGeo, armorRed);
+      cuff.position.set(0, -0.65, -0.02);
+      const flameMount = new THREE.Group();
+      flameMount.position.set(0, -0.77, 0.02);
+      const outer = new THREE.Mesh(bootFlameGeo, outerFlameMat);
+      const inner = new THREE.Mesh(bootFlameGeo, innerFlameMat);
+      inner.scale.set(0.55, 0.82, 0.55);
+      flameMount.add(outer, inner);
+      bootGroup.add(cuff, flameMount);
+      bootGroup.visible = false;
+      legPivot.add(bootGroup);
+      this.flyAttachments.push(bootGroup);
+      this.flyFlames.push(outer, inner);
+    }
+
+    this.disposables.push(
+      armorRed,
+      armorGold,
+      reactorMat,
+      outerFlameMat,
+      innerFlameMat,
+      reactorRingGeo,
+      reactorCoreGeo,
+      backPlateGeo,
+      finGeo,
+      palmOrbGeo,
+      handFlameGeo,
+      bootCuffGeo,
+      bootFlameGeo,
+    );
+  }
+
+  private spawnDroneAttack(): void {
+    const drop = computeDropTargetAhead(this.player, this.course, 4.2);
+    const targetY = this.getTargetLandingY(drop.x, drop.z, drop.y);
+    const ownedDisposables: Array<{ dispose: () => void }> = [];
+
+    const group = new THREE.Group();
+    const startX = drop.x + Math.cos(this.camYaw) * 6.5 - Math.sin(this.camYaw) * 6.0;
+    const startY = targetY + 9.8;
+    const startZ = drop.z - Math.sin(this.camYaw) * 6.5 - Math.cos(this.camYaw) * 6.0;
+    group.position.set(startX, startY, startZ);
+
+    const bodyGeo = new THREE.BoxGeometry(1.02, 0.3, 0.96);
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      metalness: 0.82,
+      roughness: 0.26,
+    });
+    const fuselage = new THREE.Mesh(bodyGeo, bodyMat);
+    fuselage.castShadow = !this.isSoftwareGl;
+    group.add(fuselage);
+
+    const eyeGeo = new THREE.BoxGeometry(0.5, 0.12, 0.12);
+    const eyeMat = new THREE.MeshBasicMaterial({ color: 0xf43f5e });
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(0, 0, -0.49);
+    group.add(eye);
+
+    const cannonGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.36, 8);
+    const cannonMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.85, roughness: 0.25 });
+    const cannon = new THREE.Mesh(cannonGeo, cannonMat);
+    cannon.position.set(0, -0.26, 0);
+    group.add(cannon);
+
+    const rotors: THREE.Mesh[] = [];
+    const armGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.78, 6);
+    const armMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.6 });
+    const rotorGeo = new THREE.BoxGeometry(0.72, 0.025, 0.09);
+    const rotorMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.3 });
+    const discGeo = new THREE.CircleGeometry(0.38, 12);
+    const discMat = new THREE.MeshBasicMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    ownedDisposables.push(bodyGeo, bodyMat, eyeGeo, eyeMat, cannonGeo, cannonMat, armGeo, armMat, rotorGeo, rotorMat, discGeo, discMat);
+
+    const armOffsets = [
+      { x: -0.62, z: -0.62, rotY: Math.PI / 4 },
+      { x: 0.62, z: -0.62, rotY: -Math.PI / 4 },
+      { x: -0.62, z: 0.62, rotY: -Math.PI / 4 },
+      { x: 0.62, z: 0.62, rotY: Math.PI / 4 },
+    ];
+
+    for (const off of armOffsets) {
+      const arm = new THREE.Mesh(armGeo, armMat);
+      arm.position.set(off.x * 0.5, 0.06, off.z * 0.5);
+      arm.rotation.z = Math.PI * 0.5;
+      arm.rotation.y = off.rotY;
+      group.add(arm);
+
+      const disc = new THREE.Mesh(discGeo, discMat);
+      disc.rotation.x = -Math.PI * 0.5;
+      disc.position.set(off.x, 0.2, off.z);
+      group.add(disc);
+
+      const rotor = new THREE.Mesh(rotorGeo, rotorMat);
+      rotor.position.set(off.x, 0.21, off.z);
+      group.add(rotor);
+      rotors.push(rotor);
+    }
+
+    // Volumetric glowing cylinder laser beam (visible across ALL WebGL drivers!)
+    const beamHeight = 4.9;
+    const beamGeo = new THREE.CylinderGeometry(0.05, 0.14, beamHeight, 10, 1, true);
+    const laserMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const laserBeam = new THREE.Mesh(beamGeo, laserMat);
+    laserBeam.position.set(0, -beamHeight * 0.5 - 0.3, 0);
+    group.add(laserBeam);
+    ownedDisposables.push(beamGeo, laserMat);
+
+    // Pulsing red target reticle on the platform below
+    const ringGeo = new THREE.RingGeometry(0.95, 1.32, 28);
+    const targetRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf43f5e,
+      transparent: true,
+      opacity: 0,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const targetRing = new THREE.Mesh(ringGeo, targetRingMat);
+    targetRing.rotation.x = -Math.PI * 0.5;
+    targetRing.position.set(drop.x, targetY + 0.06, drop.z);
+    this.scene.add(targetRing);
+    ownedDisposables.push(ringGeo, targetRingMat);
+
+    this.scene.add(group);
+    if (!this.sound.isMuted()) this.sound.playDroneAttack();
+
+    this.activeDrones.push({
+      group,
+      fuselage,
+      rotors,
+      laserBeam,
+      laserMat,
+      targetRing,
+      targetRingMat,
+      phase: 'swoop',
+      timer: 0.5,
+      recoil: 0,
+      startX,
+      startY,
+      startZ,
+      hoverX: drop.x,
+      hoverY: targetY + 5.1,
+      hoverZ: drop.z,
+      targetX: drop.x,
+      targetY,
+      targetZ: drop.z,
+      ownedDisposables,
+    });
+  }
+
+  private clearActiveDrones(): void {
+    for (const d of this.activeDrones) {
+      this.scene.remove(d.group);
+      this.scene.remove(d.targetRing);
+      if (d.missile) {
+        this.scene.remove(d.missile.mesh);
+        d.missile.mesh.geometry.dispose();
+        (d.missile.mesh.material as THREE.Material).dispose();
+      }
+      d.ownedDisposables.forEach((res) => res.dispose());
+    }
+    this.activeDrones.length = 0;
+  }
+
+  private updateDrones(dt: number): void {
+    for (let i = this.activeDrones.length - 1; i >= 0; i--) {
+      const d = this.activeDrones[i];
+      for (const r of d.rotors) {
+        r.rotation.y += dt * 46;
+      }
+
+      d.timer -= dt;
+      d.recoil *= Math.exp(-10 * dt);
+
+      if (d.phase === 'swoop') {
+        const p = 1 - Math.max(0, d.timer) / 0.5;
+        const smoothP = p * p * (3 - 2 * p);
+        d.group.position.x = d.startX + (d.hoverX - d.startX) * smoothP;
+        d.group.position.y = d.startY + (d.hoverY - d.startY) * smoothP;
+        d.group.position.z = d.startZ + (d.hoverZ - d.startZ) * smoothP;
+        d.group.rotation.z = (1 - smoothP) * 0.35;
+        d.group.rotation.x = (1 - smoothP) * 0.2;
+
+        if (d.timer <= 0) {
+          d.phase = 'aim';
+          d.timer = 0.44;
+          d.group.rotation.set(0, this.camYaw, 0);
+          d.laserMat.opacity = 0.72;
+          d.targetRingMat.opacity = 0.85;
+          this.spawnRipple(d.targetX, d.targetY + 0.05, d.targetZ, 0xf43f5e, 0.9);
+        }
+      } else if (d.phase === 'aim') {
+        const aimP = 1 - Math.max(0, d.timer) / 0.44;
+        d.group.position.y = d.hoverY + Math.sin(this.wallTime * 16) * 0.08;
+        d.group.rotation.y = this.camYaw + Math.sin(this.wallTime * 8) * 0.08;
+        // Rapid lock-on laser flicker + shrinking target reticle
+        d.laserMat.opacity = 0.48 + Math.sin(aimP * Math.PI * 10) * 0.34;
+        const beamScale = 1 - aimP * 0.45;
+        d.laserBeam.scale.set(beamScale, 1, beamScale);
+        const ringScale = 1.45 - aimP * 0.65;
+        d.targetRing.scale.set(ringScale, ringScale, 1);
+
+        if (d.timer <= 0) {
+          d.phase = 'fire';
+          d.timer = 0.28;
+          d.recoil = 0.62;
+          d.laserMat.opacity = 0;
+          d.targetRingMat.opacity = 0.95;
+
+          // Muzzle flash right beneath the cannon
+          this.spawnBurst(d.hoverX, d.hoverY - 0.35, d.hoverZ, 12, [0xf43f5e, 0xfef08a, 0xffffff], 3.8, -1.2);
+
+          // Bright elongated plasma bolt
+          const missileGeo = new THREE.CapsuleGeometry(0.18, 0.65, 6, 10);
+          const missileMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+          const missileMesh = new THREE.Mesh(missileGeo, missileMat);
+          missileMesh.position.set(d.hoverX, d.hoverY - 0.45, d.hoverZ);
+          this.scene.add(missileMesh);
+          d.missile = {
+            mesh: missileMesh,
+            x: d.hoverX,
+            y: d.hoverY - 0.45,
+            z: d.hoverZ,
+            vy: -24,
+          };
+        }
+      } else if (d.phase === 'fire') {
+        d.group.position.y = d.hoverY + d.recoil;
+        if (d.missile) {
+          d.missile.y += d.missile.vy * dt;
+          d.missile.mesh.position.y = d.missile.y;
+          this.spawnBurst(d.missile.x, d.missile.y + 0.35, d.missile.z, 2, [0xf43f5e, 0xfef08a], 1.8, 1.5);
+
+          if (d.missile.y <= d.targetY + 0.25) {
+            this.scene.remove(d.missile.mesh);
+            d.missile.mesh.geometry.dispose();
+            (d.missile.mesh.material as THREE.Material).dispose();
+            d.missile = undefined;
+            d.targetRingMat.opacity = 0;
+
+            if (!this.sound.isMuted()) this.sound.playMeteorImpact();
+            this.camShake = Math.max(this.camShake, 0.72);
+            this.spawnRipple(d.targetX, d.targetY, d.targetZ, 0xf43f5e, 1.45);
+            this.spawnRipple(d.targetX, d.targetY + 0.04, d.targetZ, 0xfde047, 0.95);
+            this.spawnBurst(
+              d.targetX,
+              d.targetY + 0.45,
+              d.targetZ,
+              38,
+              [0xf43f5e, 0xfb7185, 0xfef08a, 0x1e293b],
+              9.0,
+              7.8,
+            );
+
+            for (let j = 0; j < this.platformRuntimes.length; j++) {
+              const rt = this.platformRuntimes[j];
+              const pose = evaluatePlatformPose(rt.def, this.simTime);
+              if (
+                Math.abs(d.targetX - pose.x) <= rt.def.size.x * 0.5 + 1.2 &&
+                Math.abs(d.targetZ - pose.z) <= rt.def.size.z * 0.5 + 1.2
+              ) {
+                rt.sinkVel = -4.9;
+              }
+            }
+
+            const distXZ = Math.hypot(this.player.x - d.targetX, this.player.z - d.targetZ);
+            const distY = Math.abs(this.player.y - d.targetY);
+            if (distXZ <= 8.5 && distY <= 6.5) {
+              const hit = applyBlastKnockback(this.player, d.targetX - 0.2, d.targetZ + 0.18, 1.12);
+              if (!hit) {
+                if (!this.sound.isMuted()) this.sound.playShieldDeflect();
+                this.spawnRipple(this.player.x, this.player.y + 0.9, this.player.z, 0xa78bfa, 1.9);
+                this.spawnBurst(this.player.x, this.player.y + 1.0, this.player.z, 26, [0xa78bfa, 0xc4b5fd, 0x38bdf8, 0xffffff], 7.4, 6.2);
+              }
+            }
+
+            d.phase = 'escape';
+            d.timer = 0.7;
+          }
+        }
+      } else if (d.phase === 'escape') {
+        d.group.position.y += dt * 16;
+        d.group.position.x += Math.cos(this.camYaw) * dt * 13;
+        d.group.position.z -= Math.sin(this.camYaw) * dt * 13;
+        d.group.rotation.z = THREE.MathUtils.lerp(d.group.rotation.z, -0.42, dt * 8);
+        d.group.rotation.x = THREE.MathUtils.lerp(d.group.rotation.x, -0.22, dt * 8);
+
+        if (d.timer <= 0) {
+          this.scene.remove(d.group);
+          this.scene.remove(d.targetRing);
+          d.ownedDisposables.forEach((res) => res.dispose());
+          this.activeDrones.splice(i, 1);
+        }
+      }
+    }
   }
 
   private clearActiveHazards(): void {
     for (const h of this.activeHazards) {
       this.scene.remove(h.group);
+      if (h.warningRing) this.scene.remove(h.warningRing);
+      h.ownedDisposables.forEach((res) => res.dispose());
     }
     this.activeHazards.length = 0;
   }
 
   private detonateHazard(h: FallingRedeemRuntime): void {
     const isMeteor = h.kind === 'meteor';
+    if (h.warningRing) {
+      this.scene.remove(h.warningRing);
+      h.warningRing = undefined;
+    }
     if (isMeteor) {
-      this.sound.playMeteorImpact();
-      this.camShake = Math.max(this.camShake, 0.72);
-      this.spawnRipple(h.x, h.targetY, h.z, 0xff6a00, 1.35);
-      this.spawnRipple(h.x, h.targetY + 0.04, h.z, 0xfef08a, 0.85);
+      if (!this.sound.isMuted()) this.sound.playMeteorImpact();
+      this.camShake = Math.max(this.camShake, 0.76);
+      this.spawnRipple(h.x, h.targetY, h.z, 0xff6a00, 1.5);
+      this.spawnRipple(h.x, h.targetY + 0.04, h.z, 0xfef08a, 0.95);
       this.spawnBurst(
         h.x,
         h.targetY + 0.45,
         h.z,
-        42,
+        44,
         [0xff5500, 0xff9a00, 0xfef08a, 0x292524],
-        9.4,
-        8.2,
+        9.8,
+        8.6,
       );
     } else {
-      this.sound.playTntExplode();
-      this.camShake = Math.max(this.camShake, 0.56);
-      this.spawnRipple(h.x, h.targetY, h.z, 0xffffff, 1.2);
-      this.spawnRipple(h.x, h.targetY + 0.04, h.z, 0x86efac, 0.8);
+      if (!this.sound.isMuted()) this.sound.playTntExplode();
+      this.camShake = Math.max(this.camShake, 0.62);
+      this.spawnRipple(h.x, h.targetY, h.z, 0xffffff, 1.35);
+      this.spawnRipple(h.x, h.targetY + 0.04, h.z, 0xff3b30, 0.9);
       this.spawnBurst(
         h.x,
         h.targetY + 0.55,
         h.z,
-        36,
+        38,
         [0xf8fafc, 0xd1d5db, 0xfef08a, 0xf97316, 0xef4444],
-        8.6,
-        7.4,
+        8.9,
+        7.8,
       );
     }
 
-    // Platform dip feedback where explosion hits
     for (let i = 0; i < this.platformRuntimes.length; i++) {
       const rt = this.platformRuntimes[i];
       const pose = evaluatePlatformPose(rt.def, this.simTime);
@@ -1269,7 +2109,7 @@ export class ObbyEngine {
         Math.abs(h.x - pose.x) <= rt.def.size.x * 0.5 + 1.2 &&
         Math.abs(h.z - pose.z) <= rt.def.size.z * 0.5 + 1.2
       ) {
-        rt.sinkVel = isMeteor ? -5.2 : -4.2;
+        rt.sinkVel = isMeteor ? -5.4 : -4.4;
       }
     }
 
@@ -1277,12 +2117,17 @@ export class ObbyEngine {
     const distXZ = Math.hypot(this.player.x - h.x, this.player.z - h.z);
     const distY = Math.abs(this.player.y - h.targetY);
     if (distXZ <= blastRadius && distY <= 6.5) {
-      applyBlastKnockback(
+      const hit = applyBlastKnockback(
         this.player,
         h.x - 0.2,
         h.z + 0.18,
         isMeteor ? 1.18 : 1.0,
       );
+      if (!hit) {
+        if (!this.sound.isMuted()) this.sound.playShieldDeflect();
+        this.spawnRipple(this.player.x, this.player.y + 0.9, this.player.z, 0xa78bfa, 1.9);
+        this.spawnBurst(this.player.x, this.player.y + 1.0, this.player.z, 26, [0xa78bfa, 0xc4b5fd, 0x38bdf8, 0xffffff], 7.2, 6.2);
+      }
     }
   }
 
@@ -1303,14 +2148,13 @@ export class ObbyEngine {
             if (!h.bounced) {
               h.bounced = true;
               h.vy = 4.6;
-              this.sound.playTntFuse();
+              if (!this.sound.isMuted()) this.sound.playTntFuse();
               this.spawnBurst(h.x, h.targetY + 0.12, h.z, 6, [0xffffff, 0xfef08a], 2.4, 2.0);
             } else {
               h.vy = 0;
               h.phase = 'fusing';
             }
           }
-          // Start fuse sizzle/flash even during short bounce so it feels snappy
           if (h.bounced) {
             h.fuseTimer -= dt;
           }
@@ -1318,23 +2162,27 @@ export class ObbyEngine {
           h.fuseTimer -= dt;
         }
 
-        // Classic Minecraft TNT fuse swell & rapid white flash pulses
         const fuseProgress = 1 - Math.max(0, h.fuseTimer) / h.fuseMax;
+        if (h.warningRing) {
+          const pulse = 1 + Math.sin(this.wallTime * 20) * 0.12;
+          const shrink = Math.max(0.55, 1.25 - fuseProgress * 0.55);
+          h.warningRing.scale.set(shrink * pulse, shrink * pulse, 1);
+          (h.warningRing.material as THREE.MeshBasicMaterial).opacity = 0.45 + fuseProgress * 0.45;
+        }
+
         if (h.bounced) {
           const pulseOn = Math.sin(fuseProgress * Math.PI * 11) > 0;
-          if (h.flashMesh) {
-            h.flashMesh.visible = pulseOn;
-          }
-          const swell = 1 + fuseProgress * 0.18 + (pulseOn ? 0.04 : 0);
+          if (h.flashMesh) h.flashMesh.visible = pulseOn;
+          const swell = 1 + fuseProgress * 0.2 + (pulseOn ? 0.05 : 0);
           h.mainMesh.scale.set(swell, swell, swell);
           if (h.flashMesh) {
-            h.flashMesh.scale.set(swell * 1.025, swell * 1.025, swell * 1.025);
+            h.flashMesh.scale.set(swell * 1.03, swell * 1.03, swell * 1.03);
           }
 
           h.trailAccum += dt;
-          if (h.trailAccum >= 0.07) {
+          if (h.trailAccum >= 0.06) {
             h.trailAccum = 0;
-            this.spawnBurst(h.x, h.y + 0.65, h.z, 2, [0xe5e7eb, 0xfef08a], 1.4, 2.6);
+            this.spawnBurst(h.x, h.y + 0.72, h.z, 2, [0xe5e7eb, 0xfef08a, 0xff7b00], 1.6, 2.8);
           }
         }
 
@@ -1343,19 +2191,28 @@ export class ObbyEngine {
         if (h.fuseTimer <= 0) {
           this.detonateHazard(h);
           this.scene.remove(h.group);
+          h.ownedDisposables.forEach((res) => res.dispose());
           this.activeHazards.splice(i, 1);
         }
       } else {
-        // Meteor streak
+        // Meteor diagonal streak slightly ahead of the player
+        h.flightElapsed += dt;
+        const p = Math.min(1, h.flightElapsed / Math.max(0.1, h.flightDuration));
         h.x += h.vx * dt;
         h.y += h.vy * dt;
         h.z += h.vz * dt;
         h.group.position.set(h.x, h.y, h.z);
-        h.mainMesh.rotation.x += dt * 5.2;
-        h.mainMesh.rotation.y += dt * 6.8;
+        h.mainMesh.rotation.x += dt * 5.8;
+        h.mainMesh.rotation.y += dt * 7.2;
+
+        if (h.warningRing) {
+          const rs = Math.max(0.42, 1.5 - p * 0.95);
+          h.warningRing.scale.set(rs, rs, 1);
+          (h.warningRing.material as THREE.MeshBasicMaterial).opacity = 0.35 + p * 0.6;
+        }
 
         h.trailAccum += dt;
-        if (h.trailAccum >= 0.028) {
+        if (h.trailAccum >= 0.022) {
           h.trailAccum = 0;
           this.spawnBurst(
             h.x,
@@ -1368,9 +2225,10 @@ export class ObbyEngine {
           );
         }
 
-        if (h.y <= h.targetY + 0.72) {
+        if (h.y <= h.targetY + 0.72 || p >= 1) {
           this.detonateHazard(h);
           this.scene.remove(h.group);
+          h.ownedDisposables.forEach((res) => res.dispose());
           this.activeHazards.splice(i, 1);
         }
       }
@@ -1380,6 +2238,7 @@ export class ObbyEngine {
   private resetCourseState(): void {
     // Clear existing streamed meshes & live hazards cleanly before generating fresh random course
     this.clearActiveHazards();
+    this.clearActiveDrones();
     for (const rt of [...this.platformRuntimes]) {
       this.removePlatformMesh(rt.def.id);
     }
@@ -1408,7 +2267,9 @@ export class ObbyEngine {
     this.toastClearTimer = 0;
     this.activeRedeemToast = null;
     this.redeemToastTimer = 0;
+    this.activeUsers.reset();
     this.autoJumpCooldown = 0.28;
+    this.eventCooldownTimer = 0;
 
     this.avatar.root.position.set(this.player.x, this.player.y, this.player.z);
     this.avatar.root.rotation.y = this.player.yaw;
@@ -1419,6 +2280,16 @@ export class ObbyEngine {
     const now = performance.now();
     if (!force && now - this.lastHudEmitMs < 110) return;
     this.lastHudEmitMs = now;
+
+    const busy = this.isExclusiveEventBusy();
+    const maxBuff = Math.max(
+      this.player.speedBoostTimer,
+      this.player.hoverBoardTimer,
+      this.player.jumpBoostTimer,
+      this.player.flyTimer,
+    );
+    const activeEventRemaining =
+      maxBuff > 0 ? maxBuff : busy ? Math.max(0.8, this.eventCooldownTimer) : 0;
 
     this.onHudUpdate({
       phase: this.phase,
@@ -1432,7 +2303,15 @@ export class ObbyEngine {
       muted: this.sound.isMuted(),
       checkpointToast: this.checkpointToast,
       activeRedeemToast: this.activeRedeemToast,
+      mostActiveUser: this.activeUsers.getMostActive(),
       speedBoostRemaining: Math.max(0, this.player.speedBoostTimer),
+      hoverBoardRemaining: Math.max(0, this.player.hoverBoardTimer),
+      jumpBoostRemaining: Math.max(0, this.player.jumpBoostTimer),
+      shieldRemaining: Math.max(0, this.player.shieldTimer),
+      flyRemaining: Math.max(0, this.player.flyTimer),
+      eventCooldownRemaining: Math.max(0, this.eventCooldownTimer),
+      activeEventRemaining: Math.max(0, activeEventRemaining),
+      exclusiveEventLocked: busy || this.eventCooldownTimer > 0.001,
     });
   }
 
@@ -1585,30 +2464,59 @@ export class ObbyEngine {
       let landedOrAdvanced = false;
       for (const ev of events) {
         if (ev.type === 'jump') {
-          this.sound.playJumpClick();
-          this.sound.playJump(ev.trick);
-          this.squashScaleY = 1.24;
+          if (!this.sound.isMuted()) {
+            this.sound.playJumpClick();
+            this.sound.playJump(ev.trick);
+          }
+          const isSuper = (ev.platformsSkipped ?? 0) > 0;
+          this.squashScaleY = isSuper ? 1.36 : 1.24;
           this.squashVel = 0;
-          this.camFov = Math.max(this.camFov, 61.2);
-          this.spawnBurst(ev.x, ev.y + 0.15, ev.z, 9, [0xffffff, 0xbae6fd, 0xfef08a], 3.5, 2.3);
+          this.camFov = Math.max(this.camFov, isSuper ? 65.5 : 61.2);
+          if (isSuper) {
+            this.spawnRipple(ev.x, ev.y, ev.z, 0x4ade80, 1.5);
+            this.spawnBurst(ev.x, ev.y + 0.2, ev.z, 20, [0x4ade80, 0xbbf7d0, 0xfacc15], 5.4, 5.2);
+          } else {
+            this.spawnBurst(ev.x, ev.y + 0.15, ev.z, 9, [0xffffff, 0xbae6fd, 0xfef08a], 3.5, 2.3);
+          }
+        } else if (ev.type === 'ladder-start') {
+          if (!this.sound.isMuted()) this.sound.playClick();
+          this.spawnBurst(ev.x, ev.y + 0.5, ev.z, 8, [0xfacc15, 0xfef08a, 0xffffff], 2.8, 2.5);
+        } else if (ev.type === 'ladder-top') {
+          landedOrAdvanced = true;
+          this.autoJumpCooldown = this.player.speedBoostTimer > 0 ? 0.05 : 0.16;
+          if (!this.sound.isMuted()) this.sound.playLand(0.5, this.player.jumpCount);
+          this.squashScaleY = 0.82;
+          this.squashVel = 0;
+          this.spawnRipple(ev.x, ev.y, ev.z, 0xfacc15, 1.0);
+          this.spawnBurst(ev.x, ev.y + 0.1, ev.z, 10, [0xfacc15, 0xffffff], 3.2, 2.1);
         } else if (ev.type === 'land') {
           landedOrAdvanced = true;
-          this.autoJumpCooldown = this.player.speedBoostTimer > 0 ? 0.03 : 0.14;
+          this.autoJumpCooldown =
+            this.player.speedBoostTimer > 0 || this.player.hoverBoardTimer > 0 ? 0.04 : 0.14;
           const k = ev.intensity ?? 0.5;
-          this.sound.playLand(k, this.player.jumpCount);
+          if (!this.sound.isMuted()) this.sound.playLand(k, this.player.jumpCount);
           this.squashScaleY = 0.74 + (1 - k) * 0.12;
           this.squashVel = 0;
-          this.spawnRipple(ev.x, ev.y, ev.z, 0xffffff, 0.95);
-          this.spawnBurst(ev.x, ev.y + 0.05, ev.z, 8, [0xffffff, 0xe0f2fe], 3.2, 1.4);
+          const skipped = ev.platformsSkipped ?? 0;
+          this.spawnRipple(ev.x, ev.y, ev.z, skipped > 0 ? 0x4ade80 : 0xffffff, skipped > 0 ? 1.45 : 0.95);
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.05,
+            ev.z,
+            skipped > 0 ? 18 : 8,
+            skipped > 0 ? [0x4ade80, 0xbbf7d0, 0xfacc15, 0xffffff] : [0xffffff, 0xe0f2fe],
+            skipped > 0 ? 5.2 : 3.2,
+            skipped > 0 ? 3.2 : 1.4,
+          );
 
           if (ev.platformId) {
             const rt = this.platformMap.get(ev.platformId);
-            if (rt) rt.sinkVel = -2.8;
+            if (rt) rt.sinkVel = skipped > 0 ? -3.8 : -2.8;
           }
-          if (k > 0.72) this.camShake = Math.max(this.camShake, 0.18);
+          if (k > 0.72) this.camShake = Math.max(this.camShake, 0.22);
         } else if (ev.type === 'bounce') {
           landedOrAdvanced = true;
-          this.sound.playBounce();
+          if (!this.sound.isMuted()) this.sound.playBounce();
           this.squashScaleY = 1.32;
           this.squashVel = 0;
           this.camFov = 64.5;
@@ -1621,7 +2529,7 @@ export class ObbyEngine {
           }
         } else if (ev.type === 'checkpoint') {
           landedOrAdvanced = true;
-          this.sound.playCheckpoint();
+          if (!this.sound.isMuted()) this.sound.playCheckpoint();
           this.toastCounter += 1;
           this.checkpointToast = {
             id: this.toastCounter,
@@ -1647,12 +2555,26 @@ export class ObbyEngine {
             }
           }
           this.emitHud(true);
+        } else if (ev.type === 'death') {
+          this.camShake = Math.max(this.camShake, 0.58);
+          this.spawnBurst(
+            ev.x,
+            ev.y + 0.9,
+            ev.z,
+            26,
+            ev.cause === 'blast'
+              ? [0xff5500, 0xfef08a, 0xffffff, 0x1e293b]
+              : [0xffffff, 0x93c5fd, 0x38bdf8],
+            6.8,
+            4.5,
+          );
         } else if (ev.type === 'respawn') {
-          this.sound.playRespawn();
+          if (!this.sound.isMuted()) this.sound.playRespawn();
           this.autoJumpCooldown = 0.28;
-          this.camShake = Math.max(this.camShake, 0.28);
+          this.camShake = Math.max(this.camShake, 0.24);
           this.ribbonTrail.reset();
-          this.spawnBurst(ev.x, ev.y + 0.6, ev.z, 14, [0xffffff, 0x93c5fd], 4.0, 2.8);
+          this.spawnRipple(ev.x, ev.y, ev.z, 0x38bdf8, 1.65);
+          this.spawnBurst(ev.x, ev.y + 0.7, ev.z, 18, [0xffffff, 0x93c5fd, 0xfacc15], 4.5, 3.2);
           this.syncCourseStream();
           this.emitHud(true);
         }
@@ -1683,7 +2605,12 @@ export class ObbyEngine {
         }
       }
 
+      if (this.eventCooldownTimer > 0) {
+        this.eventCooldownTimer = Math.max(0, this.eventCooldownTimer - rawDt);
+      }
+
       this.updateFallingHazards(rawDt);
+      this.updateDrones(rawDt);
 
       this.emitHud(false);
     }
@@ -1761,12 +2688,126 @@ export class ObbyEngine {
       vy: this.player.vy,
       grounded: this.player.grounded,
       jumpArc: this.player.jumpArc,
+      ladderClimb: this.player.ladderClimb,
+      flyState: this.player.flyState,
       time: this.wallTime,
       dt: Math.max(0.008, rawDt),
       squashScaleY: this.squashScaleY,
       tumbleTimer: this.player.tumbleTimer,
+      deathTimer: this.player.deathTimer,
+      deathDuration: this.player.deathDuration,
+      respawnFlashTimer: this.player.respawnFlashTimer,
       speedBoostActive: this.player.speedBoostTimer > 0,
+      hoverBoardActive: this.player.hoverBoardTimer > 0,
     });
+
+    const isFlying = this.player.flyState !== null && this.player.deathTimer <= 0;
+    for (const part of this.flyAttachments) {
+      part.visible = isFlying;
+    }
+    if (isFlying) {
+      const pulse = 0.88 + Math.sin(this.wallTime * 42) * 0.24;
+      for (const flame of this.flyFlames) {
+        flame.scale.set(1, pulse, 1);
+      }
+      if (Math.random() < 0.72) {
+        const backX = Math.sin(this.player.yaw) * 0.95;
+        const backZ = Math.cos(this.player.yaw) * 0.95;
+        this.spawnBurst(
+          this.player.x + backX + (Math.random() - 0.5) * 0.45,
+          this.player.y + 0.65 + (Math.random() - 0.5) * 0.25,
+          this.player.z + backZ + (Math.random() - 0.5) * 0.45,
+          2,
+          [0xf59e0b, 0x38bdf8, 0xfef08a, 0xffffff],
+          2.2,
+          0.9,
+        );
+      }
+    }
+
+    if (this.hoverboardMesh) {
+      const onBoard =
+        this.player.hoverBoardTimer > 0 &&
+        this.player.deathTimer <= 0 &&
+        !this.player.ladderClimb &&
+        !this.player.flyState &&
+        this.player.tumbleTimer <= 0;
+      this.hoverboardMesh.visible = onBoard;
+      if (onBoard) {
+        const bob = Math.sin(this.wallTime * 7.5) * 0.025;
+        this.hoverboardMesh.position.y = 0.08 + bob;
+        // Smoothly bank & pitch the hoverboard in sync with the rider's glide arc!
+        const targetPitch = this.player.jumpArc
+          ? -0.2 * (1 - Math.min(1, this.player.jumpArc.elapsed / this.player.jumpArc.duration) * 1.65)
+          : -0.06;
+        const targetRoll = Math.sin(this.wallTime * 3.8) * 0.08;
+        this.hoverboardMesh.rotation.x = THREE.MathUtils.lerp(
+          this.hoverboardMesh.rotation.x,
+          targetPitch,
+          Math.min(1, rawDt * 12),
+        );
+        this.hoverboardMesh.rotation.z = THREE.MathUtils.lerp(
+          this.hoverboardMesh.rotation.z,
+          targetRoll,
+          Math.min(1, rawDt * 12),
+        );
+
+        const flamePulse = 0.85 + Math.sin(this.wallTime * 38) * 0.25;
+        for (const f of this.hoverFlames) {
+          f.scale.set(1, 1, flamePulse);
+        }
+
+        if (Math.random() < 0.45) {
+          this.spawnBurst(
+            this.player.x + Math.sin(this.player.yaw) * 0.95,
+            this.player.y + 0.08,
+            this.player.z + Math.cos(this.player.yaw) * 0.95,
+            2,
+            [0x06b6d4, 0x38bdf8, 0xe0f2fe],
+            1.6,
+            0.9,
+          );
+        }
+      }
+    }
+
+    if (this.shieldMesh) {
+      const shielded = this.player.shieldTimer > 0 && this.player.deathTimer <= 0;
+      this.shieldMesh.visible = shielded;
+      if (shielded) {
+        const pulse = 1 + Math.sin(this.wallTime * 7) * 0.045;
+        this.shieldMesh.scale.set(pulse, pulse, pulse);
+        if (this.shieldRings[0]) this.shieldRings[0].rotation.z += rawDt * 2.2;
+        if (this.shieldRings[1]) {
+          this.shieldRings[1].rotation.x += rawDt * 1.9;
+          this.shieldRings[1].rotation.y -= rawDt * 2.6;
+        }
+      }
+    }
+
+    if (this.player.speedBoostTimer > 0 && Math.random() < 0.35) {
+      this.spawnBurst(
+        this.player.x + (Math.random() - 0.5) * 0.8,
+        this.player.y + 0.5 + Math.random() * 1.1,
+        this.player.z + (Math.random() - 0.5) * 0.8,
+        1,
+        [0x22d3ee, 0xe0f2fe, 0xffffff],
+        1.5,
+        0.6,
+      );
+    }
+
+    if (this.player.jumpBoostTimer > 0 && Math.random() < 0.32) {
+      this.spawnBurst(
+        this.player.x + (Math.random() - 0.5) * 0.5,
+        this.player.y + 0.12,
+        this.player.z + (Math.random() - 0.5) * 0.5,
+        1,
+        [0x4ade80, 0xbbf7d0, 0xfacc15],
+        1.2,
+        2.6,
+      );
+    }
 
     this.updateContactShadow();
     this.updateParticles(rawDt);
@@ -1777,6 +2818,7 @@ export class ObbyEngine {
       const emitting =
         !this.player.grounded ||
         this.player.jumpArc !== null ||
+        this.player.flyState !== null ||
         this.player.tumbleTimer > 0 ||
         this.player.speedBoostTimer > 0;
       this.avatar.root.updateMatrixWorld(true);
@@ -1787,7 +2829,7 @@ export class ObbyEngine {
         y: _v1.y,
         z: _v1.z,
         emitting,
-        maxAge: this.player.speedBoostTimer > 0 ? 0.56 : 0.42,
+        maxAge: this.player.flyState || this.player.speedBoostTimer > 0 ? 0.58 : 0.42,
         dt: rawDt,
         cameraPos: this.camera.position,
       });
@@ -1808,9 +2850,14 @@ export class ObbyEngine {
   private updateCamera(dt: number): void {
     const k = 1 - Math.exp(-8.5 * Math.max(0.008, dt));
 
-    const boostFov = this.player.speedBoostTimer > 0 ? 4.5 : 0;
+    const aspect = this.camera.aspect || 1;
+    const portraitFactor = THREE.MathUtils.clamp((1.0 - aspect) / 0.55, 0, 1);
+
+    const boostFov = this.player.flyState ? 7.0 : this.player.speedBoostTimer > 0 ? 4.5 : 0;
     const targetFov =
-      (this.player.jumpArc ? (this.player.jumpArc.isBounce ? 62.5 : 59.5) : 56) + boostFov;
+      (this.player.jumpArc ? (this.player.jumpArc.isBounce ? 62.5 : 59.5) : 56) +
+      boostFov +
+      portraitFactor * 10;
     this.camFov += (targetFov - this.camFov) * (1 - Math.exp(-7 * Math.max(0.008, dt)));
     if (Math.abs(this.camera.fov - this.camFov) > 0.05) {
       this.camera.fov = this.camFov;
@@ -1832,19 +2879,33 @@ export class ObbyEngine {
       this.camYaw += shortestAngleDelta(this.camYaw, aim.yaw) * yawBlend;
       this.camPitch += (aim.pitch - this.camPitch) * pitchBlend;
 
-      const dist = 7.4;
-      const sideOffset = 1.25;
+      const baseDist =
+        this.player.deathTimer > 0
+          ? 8.8
+          : this.player.flyState
+            ? 8.4
+            : this.player.ladderClimb
+              ? 8.2
+              : 7.4;
+      const dist = baseDist + portraitFactor * 2.2;
+      const baseSide = this.player.ladderClimb ? 1.85 : 1.25;
+      const sideOffset = baseSide * (1 - portraitFactor * 0.85);
       const sinY = Math.sin(this.camYaw);
       const cosY = Math.cos(this.camYaw);
       const horizDist = Math.cos(this.camPitch) * dist;
-      const vertHeight = Math.sin(this.camPitch) * dist + 2.0;
+      const vertHeight =
+        Math.sin(this.camPitch) * dist +
+        (this.player.ladderClimb ? 1.4 : 2.0) +
+        portraitFactor * 0.55;
 
       const targetX = this.player.x + sinY * horizDist + cosY * sideOffset;
       const targetY = this.player.y + vertHeight;
       const targetZ = this.player.z + cosY * horizDist - sinY * sideOffset;
 
-      const lookAhead = 4.4;
-      const lookY = this.player.y * 0.65 + aim.aimY * 0.35 + 1.25;
+      const lookAhead = (this.player.ladderClimb ? 2.4 : 4.4) - portraitFactor * 0.6;
+      const lookY = this.player.ladderClimb
+        ? this.player.y + 2.0
+        : this.player.y * 0.65 + aim.aimY * 0.35 + 1.25;
       _v1.set(targetX, targetY, targetZ);
       _v2.set(
         this.player.x - sinY * lookAhead + cosY * (sideOffset * 0.12),
@@ -1876,14 +2937,19 @@ export class ObbyEngine {
     this.resizeObserver.disconnect();
 
     window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointerdown', this.handlePointerDown);
     dom.removeEventListener('contextmenu', this.handleContextMenu);
     dom.removeEventListener('webglcontextlost', this.handleContextLost);
+    dom.removeEventListener('webglcontextrestored', this.handleContextRestored);
 
     this.clearActiveHazards();
+    this.clearActiveDrones();
     for (const rt of [...this.platformRuntimes]) {
       this.removePlatformMesh(rt.def.id);
     }

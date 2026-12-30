@@ -70,6 +70,113 @@ function RedeemIcon({ kind }: { kind: RedeemKind }) {
     );
   }
 
+  if (kind === 'hoverboard') {
+    return (
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 32 32"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 drop-shadow-[0_2px_6px_rgba(56,189,248,0.5)]"
+      >
+        {/* Sleek angled hoverboard deck */}
+        <polygon points="4,16 26,10 28,14 6,20" fill="#0284c7" stroke="#38bdf8" strokeWidth="1.2" />
+        <polygon points="6,15 25,10 27,13 8,18" fill="#38bdf8" />
+        {/* Glow neon energy strip */}
+        <line x1="8" y1="15.5" x2="24" y2="11.5" stroke="#f0f9ff" strokeWidth="1.4" strokeLinecap="round" />
+        {/* Plasma thruster rings beneath */}
+        <ellipse cx="10" cy="22" rx="4" ry="1.5" fill="#06b6d4" />
+        <ellipse cx="23" cy="18" rx="4" ry="1.5" fill="#06b6d4" />
+        <circle cx="10" cy="25" r="1.5" fill="#67e8f9" />
+        <circle cx="23" cy="21" r="1.5" fill="#67e8f9" />
+      </svg>
+    );
+  }
+
+  if (kind === 'drone') {
+    return (
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 32 32"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 drop-shadow-[0_2px_6px_rgba(244,63,94,0.5)]"
+      >
+        {/* Central drone fuselage */}
+        <ellipse cx="16" cy="16" rx="6" ry="3.5" fill="#1e293b" stroke="#f43f5e" strokeWidth="1.4" />
+        {/* Glowing red scanner eye */}
+        <circle cx="16" cy="16" r="2" fill="#ef4444" />
+        {/* Rotors and arms */}
+        <line x1="12" y1="14" x2="6" y2="9" stroke="#94a3b8" strokeWidth="1.5" />
+        <line x1="20" y1="14" x2="26" y2="9" stroke="#94a3b8" strokeWidth="1.5" />
+        <line x1="12" y1="18" x2="6" y2="23" stroke="#94a3b8" strokeWidth="1.5" />
+        <line x1="20" y1="18" x2="26" y2="23" stroke="#94a3b8" strokeWidth="1.5" />
+        {/* Spinning propeller blades */}
+        <ellipse cx="6" cy="9" rx="4" ry="1" fill="#cbd5e1" />
+        <ellipse cx="26" cy="9" rx="4" ry="1" fill="#cbd5e1" />
+        <ellipse cx="6" cy="23" rx="4" ry="1" fill="#cbd5e1" />
+        <ellipse cx="26" cy="23" rx="4" ry="1" fill="#cbd5e1" />
+      </svg>
+    );
+  }
+
+  if (kind === 'jumpboost') {
+    return (
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 32 32"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 drop-shadow-[0_2px_6px_rgba(74,222,128,0.5)]"
+      >
+        <path d="M8 17L16 9L24 17" stroke="#4ade80" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <path d="M8 25L16 17L24 25" stroke="#bbf7d0" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <circle cx="16" cy="5.5" r="2" fill="#facc15" />
+      </svg>
+    );
+  }
+
+  if (kind === 'shield') {
+    return (
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 32 32"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 drop-shadow-[0_2px_6px_rgba(167,139,250,0.55)]"
+      >
+        <circle cx="16" cy="16" r="11" fill="#7c3aed" fillOpacity="0.35" stroke="#c4b5fd" strokeWidth="2.2" />
+        <path d="M16 7.5L22.5 10.5V16C22.5 20 19.6 23.2 16 24.6C12.4 23.2 9.5 20 9.5 16V10.5L16 7.5Z" fill="#a78bfa" stroke="#f5f3ff" strokeWidth="1.2" />
+        <path d="M11 11.5C12.2 10 13.8 9.2 15.6 9" stroke="#ffffff" strokeWidth="1.4" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
+  if (kind === 'fly') {
+    return (
+      <svg
+        width="34"
+        height="34"
+        viewBox="0 0 32 32"
+        fill="none"
+        aria-hidden="true"
+        className="shrink-0 drop-shadow-[0_2px_6px_rgba(245,158,11,0.55)]"
+      >
+        {/* Glowing gold-amber jet thruster flames */}
+        <path d="M6 25l6-9 4 4-10 5Z" fill="#fbbf24" />
+        <path d="M4 21l6-5 2 2-8 3Z" fill="#38bdf8" />
+        {/* Sleek Iron-Man style crimson/gold rocket gauntlet */}
+        <polygon points="10,17 22,5 27,8 17,22" fill="#dc2626" stroke="#fbbf24" strokeWidth="1.4" strokeLinejoin="round" />
+        {/* Arc-reactor cyan core */}
+        <circle cx="19.5" cy="12.5" r="2.6" fill="#38bdf8" stroke="#fef08a" strokeWidth="1.2" />
+      </svg>
+    );
+  }
+
   return (
     <svg
       width="34"
@@ -94,6 +201,9 @@ function RedeemIcon({ kind }: { kind: RedeemKind }) {
 export function RedeemSplash({ toast }: RedeemSplashProps) {
   if (!toast) return null;
   const meta = REDEEM_META[toast.kind];
+  const formattedUser = toast.username.startsWith('@')
+    ? toast.username
+    : `@${toast.username}`;
 
   return (
     <div
@@ -101,39 +211,41 @@ export function RedeemSplash({ toast }: RedeemSplashProps) {
       data-testid="redeem-splash"
       role="status"
       aria-live="polite"
-      className="animate-redeem pointer-events-none fixed top-[28%] right-3 z-20 sm:right-6"
+      className="animate-redeem pointer-events-none fixed top-[26%] right-2.5 z-20 sm:right-4"
     >
-      <div className="relative flex items-center gap-3 rounded-2xl border border-white/20 bg-[rgba(24,33,48,0.91)] px-4 py-2.5 shadow-[0_12px_30px_rgba(12,24,48,0.36)]">
-        {/* Crisp 3-line comic pop ticks matching reference image */}
+      <div className="relative flex origin-right scale-[0.82] items-center gap-2 rounded-xl border border-white/20 bg-[rgba(24,33,48,0.91)] px-3 py-1.5 shadow-[0_8px_22px_rgba(12,24,48,0.32)] sm:scale-[0.86]">
+        {/* Crisp tiny comic pop ticks */}
         <svg
-          width="28"
-          height="28"
+          width="20"
+          height="20"
           viewBox="0 0 24 24"
           fill="none"
           aria-hidden="true"
-          className="pointer-events-none absolute -top-5 -left-4"
+          className="pointer-events-none absolute -top-3.5 -left-3"
         >
           <path
             d="M17 3.5L18.5 9.5M7.5 6.5L12 11.5M3.5 15.5L9.5 16.5"
             stroke="#ffffff"
-            strokeWidth="2.6"
+            strokeWidth="2.4"
             strokeLinecap="round"
           />
         </svg>
 
-        <RedeemIcon kind={toast.kind} />
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center [&>svg]:h-7 [&>svg]:w-7">
+          <RedeemIcon kind={toast.kind} />
+        </div>
 
         <div className="flex flex-col text-left leading-tight">
-          <span className="text-[14px] font-bold tracking-tight text-white">
-            @{toast.username}
+          <span className="text-[12px] font-bold tracking-tight text-white">
+            {formattedUser}
           </span>
-          <span className="text-[14px] font-semibold text-white/95">
+          <span className="text-[11.5px] font-semibold text-white/95">
             redeemed
             <strong
               className="font-display ml-1 font-bold tracking-wide"
               style={{ color: meta.accentColor }}
             >
-              {toast.label}
+              {meta.label}
             </strong>
           </span>
         </div>

@@ -435,6 +435,62 @@ export class SoundEngine {
     });
   }
 
+  /**
+   * Futuristic cyber hoverboard activation hum + plasma glide resonance
+   */
+  playHoverboard(): void {
+    this.tone(261.63, 523.25, 0.38, 'sine', 0.18, 0, -0.2);
+    this.tone(392.0, 783.99, 0.42, 'triangle', 0.12, 0.05, 0.2);
+    this.noiseTexture('pink', 'bandpass', 1200, 3200, 1.4, 0.52, 0.18);
+  }
+
+  /**
+   * Autonomous drone warning scan beeps + rapid laser strike zap
+   */
+  playDroneAttack(): void {
+    this.tone(1760, 2200, 0.08, 'sine', 0.22, 0, 0.3);
+    this.tone(2200, 2637, 0.08, 'sine', 0.22, 0.09, -0.3);
+    this.tone(1320, 220, 0.28, 'sawtooth', 0.24, 0.2, 0);
+    this.noiseTexture('white', 'bandpass', 4500, 800, 1.8, 0.24, 0.2, 0.22);
+  }
+
+  /**
+   * Springy emerald jump boost boing + ascending chime
+   */
+  playJumpBoost(): void {
+    this.tone(220, 660, 0.26, 'sine', 0.24, 0, -0.15);
+    this.tone(440, 990, 0.28, 'triangle', 0.14, 0.04, 0.15);
+    this.tone(1174.66, 1567.98, 0.18, 'sine', 0.1, 0.08, 0);
+  }
+
+  /**
+   * Shimmering protective energy shield bubble activation
+   */
+  playShieldActivate(): void {
+    this.tone(329.63, 659.25, 0.36, 'sine', 0.18, 0, -0.2);
+    this.tone(493.88, 987.77, 0.38, 'triangle', 0.12, 0.04, 0.2);
+    this.tone(739.99, 1479.98, 0.3, 'sine', 0.09, 0.09, 0);
+  }
+
+  /**
+   * Crisp crystalline energy deflection when shield blocks a blast
+   */
+  playShieldDeflect(): void {
+    this.tone(1046.5, 440, 0.24, 'triangle', 0.22, 0, 0);
+    this.tone(1567.98, 2093, 0.18, 'sine', 0.16, 0.02, 0.2);
+    this.noiseTexture('white', 'highpass', 2400, 5200, 1.0, 0.3, 0.14);
+  }
+
+  /**
+   * Iron Man repulsor ignition blast + supersonic turbine thrust
+   */
+  playFly(): void {
+    this.noiseTexture('pink', 'bandpass', 520, 4200, 1.1, 0.68, 0.28);
+    this.tone(180, 740, 0.38, 'sawtooth', 0.15, 0, 0);
+    this.tone(330, 1180, 0.44, 'sine', 0.18, 0.03, -0.2);
+    this.tone(495, 1480, 0.36, 'triangle', 0.11, 0.06, 0.2);
+  }
+
   dispose(): void {
     if (this.bgmAudio) {
       this.bgmAudio.pause();
